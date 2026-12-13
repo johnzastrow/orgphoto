@@ -56,13 +56,27 @@ jobs:
       - name: Build with PyInstaller
         run: >
           uv run pyinstaller --noconfirm --onefile --console
-          --collect-all hachoir --collect-all exifread
+          --collect-all hachoir --collect-all exifread --collect-all pi_heif
           --icon "doc/favicon.ico" "op.py"
 
       - name: Smoke-test the built exe
         run: |
           dist\op.exe --version
           dist\op.exe --help | Select-String "cache-only"
+
+      - name: Check image matching in the built exe
+        # Proves the JPEG and HEIC decoders were bundled and work: the untagged
+        # originals must be recognised as the tagged photos already in the target.
+        run: |
+          $t = Join-Path $env:RUNNER_TEMP 'exe'
+          New-Item -ItemType Directory -Force "$t/in", "$t/out/2020_01_01" | Out-Null
+          Copy-Item testing/image_match/tagged.* "$t/out/2020_01_01"
+          Copy-Item testing/image_match/original.* "$t/in"
+          dist\op.exe -m -x no -D redirect -R "$t/dupes" --image-match similar "$t/in" "$t/out"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $names = (Get-ChildItem "$t/dupes" -File | Sort-Object Name).Name -join ','
+          if ($names -ne 'original.heic,original.jpg') { throw "expected both originals in dupes, got '$names'" }
+          "op.exe size: {0:N1} MB" -f ((Get-Item dist\op.exe).Length / 1MB)
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7

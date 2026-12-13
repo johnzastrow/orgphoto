@@ -8,8 +8,9 @@ orgphoto (op) is a Python command-line tool that organizes photos and videos by 
 
 ## Key Architecture
 
-- **Main executable**: `op.py` - The primary CLI application (single-file).
-- **Dependencies**: `hachoir` (file-format-agnostic metadata), `exifread` (fast EXIF for images/RAW), `pathlib` (file operations).
+- **Main executable**: `op.py` - The primary CLI application.
+- **Image matching**: `image_match.py` - fingerprints, index tables, similar pairs/groups, report (v2.5.0). Imported only when one of its options is used.
+- **Dependencies**: `hachoir` (file-format-agnostic metadata), `exifread` (fast EXIF for images/RAW), `pillow` and `pi-heif` (decoding for `--image-match`; `pi-heif` is the decode-only build), `pathlib` (file operations).
 - **Build system**: `uv` for dependency management. PyInstaller produces the Windows `.exe`; the canonical build runs via `.github/workflows/build.yml` on every push, and tagged pushes auto-publish a GitHub Release.
 
 ## Common Commands
@@ -31,6 +32,9 @@ uv run op.py -c -D redirect -R MyDups -K copy source/ target/  # Custom redirect
 uv run op.py -c -D rename -K backup -j jpg source/ target/     # Rename mode
 uv run op.py -c -D overwrite -v -j jpg source/ target/         # Overwrite mode
 uv run op.py -O -B target/                                      # Refresh hash cache only (no copy)
+uv run op.py -m -D redirect --image-match similar source/ target/  # Compare pictures, not only bytes
+uv run op.py -O --image-match similar target/                   # Build the image index
+uv run op.py --similar-report groups.csv target/                # List groups of similar photos
 ```
 
 ### Scheduling cache refresh (v2.2.0+)
@@ -68,7 +72,7 @@ cross-compile):
 
 ```bash
 # Recommended (uv ensures correct dependency resolution)
-uv run pyinstaller --noconfirm --onefile --console --collect-all hachoir --collect-all exifread --icon "doc/favicon.ico" "op.py"
+uv run pyinstaller --noconfirm --onefile --console --collect-all hachoir --collect-all exifread --collect-all pi_heif --icon "doc/favicon.ico" "op.py"
 
 # Alternative using the existing spec file (after running uv sync)
 uv run pyinstaller op.spec
@@ -94,7 +98,8 @@ The application processes images and videos with these key features:
   - `content` - Compare file hashes; skip identical content, rename different content
   - `interactive` - Prompt user for each duplicate
   - `redirect` - Move content duplicates to the redirect directory (`-R`); send name conflicts to the conflicts directory (`--conflict-dir`)
-- **Name conflict is not a duplicate (v2.4.0)**: content identity is decided only by SHA-256. A file whose `YYYY_MM_DD/<name>` is taken by a *different* file never causes the existing file to be moved, renamed or replaced. Keep this invariant: `resolve_destination()` decides, `handle_file_operation()` acts, and `test_conflicts.py` pins the rules
+- **Name conflict is not a duplicate (v2.4.0)**: content identity is decided by SHA-256 and, with `--image-match`, by equality of decoded pixels; never by name. A file whose `YYYY_MM_DD/<name>` is taken by a *different* file never causes the existing file to be moved, renamed or replaced. Keep this invariant: `resolve_destination()` decides, `handle_file_operation()` acts, and `test_conflicts.py` pins the rules
+- **Image matching (v2.5.0)**: rules to keep, pinned by `test_image_match.py`: only exact pixel equality acts automatically; the existing copy always stays; look-alikes are filed normally and only recorded; anything uncertain falls back to bytes; pairs are keyed by pixel hash, not path. Do NOT change `TargetHashCache._SCHEMA_VERSION` to add tables (it drops all file hashes). If a decoder upgrade breaks `test_golden_fingerprints`, bump `image_match.FP_VERSION`
 - **Performance control**: Use `-N` or `--no-comprehensive-check` to disable comprehensive checking for large target directories
 - **Hash caching**: Builds and maintains a persistent SQLite hash database of target files for efficient duplicate detection; only rehashes new or modified files on subsequent runs
 - **Extensible formats**: Supports all file types recognized by hachoir library
@@ -135,10 +140,11 @@ uv run op.py -m -D interactive -j jpg source/ target/  # User can choose redirec
 
 - `op.py` - Main application (CLI parsing, file processing, EXIF extraction, cache)
 - `op.spec` - PyInstaller specification file for the Windows build
-- `test_op.py`, `test_v210.py`, `test_conflicts.py` - pytest test suites (109 tests as of v2.4.0)
+- `image_match.py` - Image fingerprints, index, pairs, groups and report
+- `test_op.py`, `test_v210.py`, `test_conflicts.py`, `test_image_match.py` - pytest test suites
 - `.github/workflows/build.yml` - CI: tests on Linux + Windows, builds .exe, attaches to GitHub Release on tag push
 - `docs/` - Topic deep-dives (usage, performance, duplicate handling, etc.)
-- `testing/` - Sample photo fixtures for manual / exploratory testing
+- `testing/` - Sample photo fixtures for manual / exploratory testing; `testing/image_match/` holds generated reference images with fixed expected fingerprints
 - `doc/` - Image assets (logo, favicon, log screenshot)
 
 ## VERSION TRACKING REQUIREMENT - CRITICAL REMINDER FOR CLAUDE
@@ -153,9 +159,14 @@ uv run op.py -m -D interactive -j jpg source/ target/  # User can choose redirec
    - MINOR: New features, significant enhancements (like new default behavior)
    - PATCH: Bug fixes, minor improvements, documentation updates
 
-**Current version: 2.4.0** (as of 2026-12-13)
+**Current version: 2.5.0** (as of 2026-12-13)
 
 **Recent version history:**
+- v2.5.0: Image matching. `--image-match pixels` handles a file whose decoded
+  picture equals one in the target as a duplicate (typical case: the untagged
+  original of a photo tagged later); `similar` also records look-alike pairs
+  and groups. New `--import-fingerprints`, `--similar-report`, `--workers`.
+  `.dtrash` is no longer part of the collection. Off by default.
 - v2.4.0: Safety release. A filename match is no longer treated as a
   duplicate: content identity is decided only by SHA-256, and a name conflict
   with different content never moves, renames or replaces the existing file.

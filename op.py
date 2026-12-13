@@ -207,7 +207,17 @@ logging.getLogger("exifread").setLevel(logging.CRITICAL)
 #          - Files placed outside the target (redirect/conflicts folders) are
 #            no longer counted as part of the collection for the rest of the run.
 #          - Log header prints the real release date.
-__version__ = "2.4.0"
+# v2.5.0 - Recognise the same picture when the file bytes differ.
+#          - New --image-match pixels|similar (default off). "pixels": a file
+#            whose decoded picture equals one in the target is handled as a
+#            duplicate; the copy in the target always stays (it may have been
+#            tagged since). "similar": also records look-alike pairs and groups
+#            in the cache database; look-alikes are filed normally.
+#          - New --import-fingerprints, --similar-report and --workers.
+#          - digiKam's trash folder (.dtrash) is no longer counted as part of
+#            the collection.
+#          - New module image_match.py; new dependencies pillow and pi-heif.
+__version__ = "2.5.0"
 __release_date__ = "2026-12-13"
 myversion = f"v. {__version__} {__release_date__}"
 
@@ -421,6 +431,10 @@ class TargetHashCache:
     _DB_FILENAME = ".orgphoto_cache.db"
     # Files to skip when scanning the target directory
     _SKIP_SUFFIXES = {".db", ".db-wal", ".db-shm"}
+    # Folders that are not part of the collection. A photo whose only match is
+    # in digiKam's trash must not be treated as a duplicate: emptying the trash
+    # would then delete the last copy in the collection.
+    _SKIP_DIRS = {".dtrash"}
     # Commit accumulated hashes to SQLite every N freshly-hashed files so that
     # a crash mid-build only loses up to ~N files of work. With 200k-file
     # backup trees the build can take hours; without batching, an interrupt
@@ -586,7 +600,10 @@ class TargetHashCache:
             ):
                 continue
 
-            rel_path = file_path.relative_to(self.target_dir).as_posix()
+            relative = file_path.relative_to(self.target_dir)
+            if self._SKIP_DIRS.intersection(relative.parts[:-1]):
+                continue  # any old row for it is purged below as stale
+            rel_path = relative.as_posix()
             stale.discard(rel_path)
 
             try:
@@ -1336,6 +1353,7 @@ def resolve_destination(
     fast_exif: bool = False,
     comment: str = "",
     space: int = 4,
+    pixel_duplicates: list = (),
 ) -> Placement:
     """
     Decide where an incoming file goes. Makes no changes to files.
@@ -1344,6 +1362,9 @@ def resolve_destination(
 
     B. content_duplicates is not empty - identical content (same SHA-256) is
        already in the target. Master selection runs among those files only.
+       pixel_duplicates (same decoded picture, different bytes; only with
+       --image-match) are handled the same way, except that the existing file
+       always stays master: it may carry tags the incoming one lacks.
     C. name_conflict - the natural destination is occupied by a file with
        DIFFERENT content. This is not a duplicate. The existing file is never
        moved, renamed or overwritten.
@@ -1392,7 +1413,84 @@ def resolve_destination(
         root = conflict_path or (date_dir.parent / _DEFAULT_CONFLICT_DIR)
         return generate_unique_filename(root / date_dir.name / filename)
 
+    def place_non_master(matches: list, skip_reason: str, why: str) -> Placement:
+        """Apply the mode to an incoming file that does not become master."""
+        if duplicate_handling == "skip":
+            return skip(skip_reason)
+
+        if duplicate_handling == "content":
+            if matches is content_duplicates:
+                skip_reason = "identical content to master"
+            return skip(skip_reason)
+
+        if duplicate_handling == "overwrite":
+            # Never overwrite the master - store the incoming file under a new name
+            final = beside()
+            logger.info("    Overwrite blocked - master file protected")
+            return Placement(
+                final,
+                [],
+                f" [RENAMED - master protected -> {final.name}]",
+                redirect_path,
+            )
+
+        if duplicate_handling == "rename":
+            final = beside()
+            return Placement(
+                final, [], f" [RENAMED - {why} -> {final.name}]", redirect_path
+            )
+
+        if duplicate_handling == "redirect":
+            final = to_redirect()
+            return Placement(
+                final, [], f" [REDIRECTED - {why} -> {final}]", redirect_path
+            )
+
+        if duplicate_handling == "interactive":
+            choice = prompt_user_for_duplicate_action(
+                source_path, dest_path, True, matches, logger
+            )
+            if choice == "skip":
+                return skip("user choice")
+            if choice == "overwrite":
+                # Even in interactive mode, protect the master
+                final = beside()
+                logger.info("    Overwrite blocked - master file protected")
+                return Placement(
+                    final,
+                    [],
+                    f" [RENAMED - master protected -> {final.name}]",
+                    redirect_path,
+                )
+            if choice == "rename":
+                final = beside()
+                return Placement(
+                    final,
+                    [],
+                    f" [RENAMED - user choice -> {final.name}]",
+                    redirect_path,
+                )
+            if choice == "redirect":
+                final = to_redirect()
+                return Placement(
+                    final, [], f" [REDIRECTED - user choice -> {final}]", redirect_path
+                )
+            raise ValueError(f"Unexpected interactive choice: {choice!r}")
+
+        raise ValueError(f"Unhandled duplicate mode: {duplicate_handling!r}")
+
     # ---- Case B: identical content already in the target -----------------
+    if pixel_duplicates and not content_duplicates:
+        logger.info(
+            f"  MASTER RETAINED: {pixel_duplicates[0].name} shows the same picture "
+            "and remains as master"
+        )
+        return place_non_master(
+            pixel_duplicates,
+            "same picture already in target",
+            f"same pixels as {pixel_duplicates[0].name}",
+        )
+
     if content_duplicates:
         master_path, non_masters, master_origin = select_master_file(
             source_path,
@@ -1435,67 +1533,7 @@ def resolve_destination(
             )
             skip_reason = "existing file is better master"
 
-        if duplicate_handling == "skip":
-            return skip(skip_reason)
-
-        if duplicate_handling == "content":
-            return skip("identical content to master")
-
-        if duplicate_handling == "overwrite":
-            # Never overwrite the master - store the incoming file under a new name
-            final = beside()
-            logger.info("    Overwrite blocked - master file protected")
-            return Placement(
-                final,
-                [],
-                f" [RENAMED - master protected -> {final.name}]",
-                redirect_path,
-            )
-
-        if duplicate_handling == "rename":
-            final = beside()
-            return Placement(
-                final, [], f" [RENAMED - not master -> {final.name}]", redirect_path
-            )
-
-        if duplicate_handling == "redirect":
-            final = to_redirect()
-            return Placement(
-                final, [], f" [REDIRECTED - not master -> {final}]", redirect_path
-            )
-
-        if duplicate_handling == "interactive":
-            choice = prompt_user_for_duplicate_action(
-                source_path, dest_path, True, content_duplicates, logger
-            )
-            if choice == "skip":
-                return skip("user choice")
-            if choice == "overwrite":
-                # Even in interactive mode, protect the master
-                final = beside()
-                logger.info("    Overwrite blocked - master file protected")
-                return Placement(
-                    final,
-                    [],
-                    f" [RENAMED - master protected -> {final.name}]",
-                    redirect_path,
-                )
-            if choice == "rename":
-                final = beside()
-                return Placement(
-                    final,
-                    [],
-                    f" [RENAMED - user choice -> {final.name}]",
-                    redirect_path,
-                )
-            if choice == "redirect":
-                final = to_redirect()
-                return Placement(
-                    final, [], f" [REDIRECTED - user choice -> {final}]", redirect_path
-                )
-            raise ValueError(f"Unexpected interactive choice: {choice!r}")
-
-        raise ValueError(f"Unhandled duplicate mode: {duplicate_handling!r}")
+        return place_non_master(content_duplicates, skip_reason, "not master")
 
     # ---- Case C: same name, different content - NOT a duplicate ----------
     if name_conflict:
@@ -1561,13 +1599,15 @@ def handle_file_operation(
     flag_action: str,
     fast_exif=False,
     conflict_path: Path = None,
+    image_index=None,
 ):
     """
     Place one incoming file, with duplicate and name-conflict handling.
 
-    Content identity is decided only by SHA-256. A file that merely shares a
-    name with an existing file is a name conflict, not a duplicate, and the
-    existing file is left exactly as it is. See resolve_destination().
+    Content identity is decided by SHA-256 and, when image_index is given, by
+    equality of the decoded pixels. A file that merely shares a name with an
+    existing file is a name conflict, not a duplicate, and the existing file is
+    left exactly as it is. See resolve_destination().
 
     Fails closed: if the source or an occupied destination cannot be read to
     compare content, or if the chosen destination turns out to exist, the
@@ -1591,6 +1631,14 @@ def handle_file_operation(
             if p.exists()
         ]
 
+    # ---- Find the same picture stored with different bytes ---------------
+    picture = None
+    pixel_duplicates = []
+    if image_index and not content_duplicates:
+        picture = image_index.examine(source_path)
+        if picture:
+            pixel_duplicates = image_index.same_pixels(picture)
+
     # ---- Is the natural destination occupied, and by what? ---------------
     # Never trust the name: hash the occupant unless the cache already says
     # it is identical. This also covers -N, where there is no cache at all.
@@ -1612,8 +1660,13 @@ def handle_file_operation(
             if dest_hash == source_hash:
                 content_duplicates.append(dest_path)
                 dest_is_duplicate = True
-            else:
+            elif dest_path not in pixel_duplicates:
                 name_conflict = True
+
+    # Look-alikes never change where a file goes; they are noted and recorded.
+    similar = []
+    if picture and not content_duplicates and not pixel_duplicates:
+        similar = image_index.find_similar(source_path, picture)
 
     # ---- Log what was found ----------------------------------------------
     for dup_path in content_duplicates:
@@ -1623,6 +1676,15 @@ def handle_file_operation(
     if dest_is_duplicate:
         logger.info(
             f"  DUPLICATE CONFLICT: {filename} -> {dest_path} (reason: filename AND content match)"
+        )
+    for dup_path in pixel_duplicates:
+        logger.info(
+            f"  DUPLICATE CONFLICT: {filename} matches existing file {dup_path} (reason: same pixels, different bytes)"
+        )
+    alike = image_index.look_alikes(similar) if similar else []
+    for match in alike:
+        logger.info(
+            f"  SIMILAR: {filename} looks like {match.path} (difference {match.detail:.0f})"
         )
     if name_conflict:
         logger.info(
@@ -1646,6 +1708,7 @@ def handle_file_operation(
         fast_exif=fast_exif,
         comment=comment,
         space=space,
+        pixel_duplicates=pixel_duplicates,
     )
     if placement.dest is None:
         return 0
@@ -1653,6 +1716,9 @@ def handle_file_operation(
     final_dest_path = placement.dest
     files_to_demote = placement.demote
     duplicate_action = placement.note
+    if alike and not duplicate_action:
+        more = f" and {len(alike) - 1} more" if len(alike) > 1 else ""
+        duplicate_action = f" [SIMILAR to {alike[0].path.name}{more}]"
     redirect_path = placement.redirect_path
 
     # ---- Act -------------------------------------------------------------
@@ -1737,6 +1803,8 @@ def handle_file_operation(
                 and _is_within(final_dest_path, hash_cache.target_dir)
             ):
                 hash_cache.add_file(final_dest_path, source_hash)
+                if image_index and picture:
+                    image_index.add(source_hash, picture, similar)
 
         # Format timestamp in MariaDB format (YYYY-MM-DD HH:MM:SS)
         timestamp = creation_date.strftime("%Y-%m-%d %H:%M:%S")
@@ -1848,6 +1916,7 @@ def recursive_walk(
     hash_cache=None,
     fast_exif=False,
     conflict_dir=_DEFAULT_CONFLICT_DIR,
+    image_index=None,
 ):
     """
     Recursively walk through directories and process matching files.
@@ -1924,6 +1993,7 @@ def recursive_walk(
                     duplicate_keyword,
                     fast_exif=fast_exif,
                     conflict_path=conflict_path,
+                    image_index=image_index,
                 )
 
                 # Report progress periodically to log
@@ -1952,6 +2022,7 @@ def moveFile(
     duplicate_keyword="duplicate",
     fast_exif=False,
     conflict_path=None,
+    image_index=None,
 ):
     """
     Move or copy a file to the destination directory, organizing by date.
@@ -2058,6 +2129,7 @@ def moveFile(
                 flagM,
                 fast_exif=fast_exif,
                 conflict_path=conflict_path,
+                image_index=image_index,
             )
         elif exif_only == "fs" and comment.isspace():
             # Skip files with EXIF when exifOnly is "fs" (only process files without EXIF)
@@ -2286,6 +2358,38 @@ IMPORTANT NOTES:
     )
 
     parser.add_argument(
+        "--image-match",
+        default="off",
+        choices=("off", "pixels", "similar"),
+        help="Compare what is in the image, not only the file bytes. 'off' (default) = bytes only; 'pixels' = an incoming image whose decoded picture is identical to one in the target (for example the untagged original of a photo that was tagged later) is handled as a duplicate by the -D mode, and the copy in the target always stays; 'similar' = also record look-alikes (resized, re-compressed, converted, burst shots) as pairs and groups in the cache database. Look-alikes are always filed normally. The first run reads every image in the target, which can take hours. Cannot be used with -N. RAW and video files are compared by bytes only.",
+        dest="image_match",
+    )
+
+    parser.add_argument(
+        "--workers",
+        type=_worker_count,
+        default=4,
+        metavar="N",
+        help="Number of threads that decode images for --image-match, 1-64 [default: 4]",
+    )
+
+    parser.add_argument(
+        "--import-fingerprints",
+        default=None,
+        metavar="FILE",
+        help="With -O: load image fingerprints computed on another machine from a copy of the same files, so they need not be computed here. Only rows whose file SHA-256 exists in the target are used.",
+        dest="import_fingerprints",
+    )
+
+    parser.add_argument(
+        "--similar-report",
+        default=None,
+        metavar="FILE.csv",
+        help="Write all groups of same and similar photos recorded in the cache database to a CSV file and exit. Pass the target directory as the single positional argument. Photos are not read or changed. Needs an earlier run with --image-match similar.",
+        dest="similar_report",
+    )
+
+    parser.add_argument(
         "--examples",
         action="store_true",
         help="Display comprehensive usage examples covering all major features and exit. Shows real-world scenarios for basic operations, duplicate handling modes, performance optimization, and advanced combinations. Useful quick reference for command construction.",
@@ -2300,7 +2404,61 @@ IMPORTANT NOTES:
 
     # Parse the arguments
     parsed_args = parser.parse_args(args)
+    if parsed_args.image_match != "off" and parsed_args.no_comprehensive_check:
+        parser.error("--image-match needs the hash cache and cannot be used with -N")
+    if parsed_args.import_fingerprints and not parsed_args.cache_only:
+        parser.error("--import-fingerprints can only be used with -O/--cache-only")
+    if parsed_args.similar_report and (parsed_args.move or parsed_args.copy):
+        parser.error("--similar-report cannot be combined with -m or -c")
+    if parsed_args.similar_report and not parsed_args.similar_report.lower().endswith(
+        ".csv"
+    ):
+        # Guards against naming a photo or the cache database by mistake
+        parser.error("--similar-report needs a file name ending in .csv")
     return parsed_args
+
+
+def _worker_count(text: str) -> int:
+    """argparse type for --workers."""
+    value = int(text)
+    if not 1 <= value <= 64:
+        raise argparse.ArgumentTypeError("must be between 1 and 64")
+    return value
+
+
+def _open_image_index(parsed_args, hash_cache, logger):
+    """Build the image index for --image-match, or return None when it is off."""
+    if parsed_args.image_match == "off":
+        return None
+    # Imported here so that runs without image matching start as fast as before
+    import image_match
+
+    index = image_match.ImageIndex(
+        hash_cache, logger, mode=parsed_args.image_match, workers=parsed_args.workers
+    )
+    index.refresh()
+    return index
+
+
+def _run_similar_report(parsed_args):
+    """Write the --similar-report CSV from the cache database, then exit."""
+    import image_match
+
+    target_str = parsed_args.destination_dir or parsed_args.source_dir
+    if not target_str:
+        print("error: --similar-report requires a target directory", file=sys.stderr)
+        sys.exit(2)
+    target_dir = Path(target_str).expanduser().resolve()
+    cache_dir = Path(parsed_args.cache_dir or target_dir).expanduser().resolve()
+    out_path = Path(parsed_args.similar_report).expanduser()
+    try:
+        result = image_match.write_report(
+            cache_dir / TargetHashCache._DB_FILENAME, target_dir, out_path
+        )
+    except (ValueError, OSError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        sys.exit(1)
+    print(f"{result['groups']} groups, {result['files']} files written to {out_path}")
 
 
 def _run_cache_only(parsed_args):
@@ -2384,6 +2542,29 @@ def _run_cache_only(parsed_args):
             print(f"Cache hit rate      : {pct:.1f}%")
         print("--------------------------\n")
 
+    failed = False
+    if parsed_args.import_fingerprints:
+        import image_match
+
+        seed = Path(parsed_args.import_fingerprints).expanduser()
+        index = image_match.ImageIndex(hash_cache, logger)
+        try:
+            result = index.import_seed(seed)
+            print(
+                f"Imported {result['imported']} fingerprints and {result['pairs']} pairs "
+                f"({result['skipped']} rows not applicable)"
+            )
+        except ValueError as e:
+            logger.error(f"Cannot import {seed}: {e}")
+            print(f"error: cannot import {seed}: {e}", file=sys.stderr)
+            failed = True
+        index.close()
+    # After a failed import, do not start a build that takes hours unasked
+    if not failed:
+        index = _open_image_index(parsed_args, hash_cache, logger)
+        if index:
+            index.close()
+
     hash_cache.close()
 
     end_time = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -2392,6 +2573,8 @@ def _run_cache_only(parsed_args):
     logger.info("=" * 80)
     logger.info("")
     logging.shutdown()
+    if failed:
+        sys.exit(1)
 
 
 def main(args=None):
@@ -2411,6 +2594,9 @@ def main(args=None):
     # Cache-only mode: build/refresh the hash cache and exit. Branches early
     # because this mode has different positional requirements (one target dir
     # instead of source + dest) and skips all copy/move logic.
+    if parsed_args.similar_report:
+        _run_similar_report(parsed_args)
+        return
     if parsed_args.cache_only:
         _run_cache_only(parsed_args)
         return
@@ -2521,6 +2707,8 @@ def main(args=None):
                     print(f"Cache hit rate      : {pct:.1f}%")
                 print("----------------------------\n")
 
+    image_index = _open_image_index(parsed_args, hash_cache, logger)
+
     # Determine EXIF extraction mode (fast exifread by default, hachoir as fallback)
     fast_exif = not parsed_args.no_fast_exif
     if fast_exif and not _HAS_EXIFREAD:
@@ -2541,7 +2729,10 @@ def main(args=None):
         hash_cache=hash_cache,
         fast_exif=fast_exif,
         conflict_dir=parsed_args.conflict_dir,
+        image_index=image_index,
     )
+    if image_index:
+        image_index.close()
 
     # Log script end
     end_time = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")

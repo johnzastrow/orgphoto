@@ -53,6 +53,7 @@ Full changelog: [CHANGELOG.md](CHANGELOG.md).
 |-------|----------------|
 | [docs/usage.md](docs/usage.md) | Full CLI synopsis and every option |
 | [docs/usage-examples.md](docs/usage-examples.md) | 30+ worked command-line examples |
+| [docs/image-matching.md](docs/image-matching.md) | `--image-match`: same picture with different bytes, look-alike groups, report |
 | [docs/duplicate-handling.md](docs/duplicate-handling.md) | All six `-D` modes, comprehensive checking, redirect layout |
 | [docs/master-selection.md](docs/master-selection.md) | v2.0+ intelligent master selection logic |
 | [docs/performance.md](docs/performance.md) | Cache tuning, `-N` / `-O` / `-C` / `-B`, scheduled refresh |
