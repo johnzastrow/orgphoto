@@ -322,8 +322,11 @@ class TestSamePixels(_ImageCase):
         save(scene(), self.src / "1.jpg")
         save(scene(), self.src / "2.jpg", note="Anna")
         self.sync(mode="pixels")
-        self.assertEqual(self.names(self.tgt), [f"{DAY}/1.jpg"])
-        self.assertEqual(self.names(self.dupes), ["2.jpg"])
+        # Which one is read first depends on the file system
+        kept = self.names(self.tgt)
+        self.assertEqual(len(kept), 1)
+        other = {f"{DAY}/1.jpg": "2.jpg", f"{DAY}/2.jpg": "1.jpg"}[kept[0]]
+        self.assertEqual(self.names(self.dupes), [other])
 
     def test_dry_run_changes_nothing(self):
         self._tagged_in_target()
