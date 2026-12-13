@@ -81,8 +81,10 @@ from pathlib import Path
 import os
 import hashlib
 import sqlite3
+import re
 import struct
 import time
+from typing import NamedTuple
 
 # Optional fast EXIF extraction (header-only, much faster than hachoir for images)
 try:
@@ -181,8 +183,33 @@ logging.getLogger("exifread").setLevel(logging.CRITICAL)
 #          date and `-x yes` skipped them on every run. `get_created_date` now
 #          falls back to reading the QuickTime `moov/mvhd` atom directly for
 #          .mov/.mp4/.m4v/.3gp, converting its UTC time to local time.
-__version__ = "2.3.0"
-myversion = f"v. {__version__} 2026-10-26"
+# v2.4.0 - SAFETY RELEASE: a filename match is no longer treated as a duplicate.
+#          Before this version a file with the same name and date folder as an
+#          existing file went through master selection even when its content
+#          differed, so in redirect mode a unique photo could be sent to the
+#          duplicates folder, and the photo already in the target could be the
+#          one moved out. Now content identity is decided only by SHA-256:
+#          - Name conflict with different content: the existing file is never
+#            touched. redirect mode files the incoming photo in a separate
+#            conflicts folder (new --conflict-dir, default NameConflicts);
+#            rename/content/overwrite store it beside the existing file under a
+#            unique name; skip leaves it in the source.
+#          - Identical content in skip/content mode: the target is left as it
+#            is (it used to gain a second, `_duplicate` copy).
+#          - A master-score tie now goes to the existing file, so re-importing
+#            an identical file no longer swaps the two.
+#          - -D is validated; a misspelt mode used to fall through and
+#            overwrite the existing file.
+#          - No operation overwrites an existing destination file.
+#          - Interactive "R" (redirect) works; it used to be read as "r".
+#          - Duplicate keywords match whole tokens ("photo_copy"), not
+#            substrings ("copyright", "Salt").
+#          - Files placed outside the target (redirect/conflicts folders) are
+#            no longer counted as part of the collection for the rest of the run.
+#          - Log header prints the real release date.
+__version__ = "2.4.0"
+__release_date__ = "2026-12-13"
+myversion = f"v. {__version__} {__release_date__}"
 
 
 def calculate_file_hash(file_path: Path, algorithm: str = "sha256") -> str:
@@ -1110,58 +1137,43 @@ def normalize_extensions(ext_string: str):
     ]
 
 
+# Words that mark a file as a copy made by another program or by op itself.
+_DUP_WORDS = r"copy|duplicate|version|backup|alt|alternative|copie|kopie|copia"
+
+# Each pattern is matched against the lower-cased stem (name without extension).
+_DUP_KEYWORD_PATTERNS = [
+    # A copy word as the LAST token of the name, optionally numbered:
+    # "photo_copy", "photo copy 2", "photo - Copy", "photo_duplicate_001".
+    # The word must start the name or follow a separator, so "photocopy",
+    # "Salt" and "copyright" do not match.
+    re.compile(rf"(?:^|[\s_\-.(])(?:{_DUP_WORDS})(?:[\s_\-]*\(?\d{{1,4}}\)?)?\)?$"),
+    # "Copy of photo", "Kopie von photo", "Copia de photo"
+    re.compile(r"^(?:copy of|copie de|kopie von|copia de|copia di)\s"),
+    # "photo (1)", "photo(2)"
+    re.compile(r"\(\d+\)$"),
+    # "IMG_6446 2": a space and a one- or two-digit counter. Longer numbers
+    # ("Trip 2019") are far more often part of a real name.
+    re.compile(r"\s\d{1,2}$"),
+]
+
+
 def has_duplicate_keywords(filename: str) -> bool:
     """
-    Check if filename contains keywords suggesting it's a duplicate from another program.
+    Check if filename carries a marker suggesting it is a copy of another file.
+
+    Markers are matched as whole tokens at the end (or, for "copy of", the
+    start) of the name. Before v2.4.0 the copy words were matched as
+    substrings, which flagged ordinary names such as "Salt.jpg" (alt) and
+    "copyright.jpg" (copy) and made them lose master selection.
 
     Args:
         filename (str): Filename to check
 
     Returns:
-        bool: True if duplicate keywords found, False otherwise
+        bool: True if a duplicate marker is found, False otherwise
     """
-    # Split filename into name and extension
-    from pathlib import Path
-
     name_part = Path(filename).stem.lower()
-
-    # Word-based duplicate keywords (match anywhere in filename)
-    word_keywords = [
-        "copy",
-        "duplicate",
-        "version",
-        "backup",
-        "alt",
-        "alternative",
-        "copy of",
-        "copie",
-        "kopie",
-        "copia",  # International variations
-    ]
-
-    # Check for word-based keywords
-    for keyword in word_keywords:
-        if keyword in name_part:
-            return True
-
-    # Numbered duplicates - only match at the END of the filename (more specific)
-    # This avoids false positives from timestamps like "20221023_171427392"
-    import re
-
-    # Match patterns like: "photo (1)", "photo_1", "photo-1", "photo copy 1"
-    # These patterns specifically check for numbers at the end
-    numbered_patterns = [
-        r"\(\d+\)$",  # (1), (2), (3) at end
-        r"_copy_?\d+$",  # _copy1, _copy_1 at end
-        r"_duplicate_?\d+$",  # _duplicate1, _duplicate_1 at end
-        r" \d+$",  # Space followed by number at end (like "photo 2")
-    ]
-
-    for pattern in numbered_patterns:
-        if re.search(pattern, name_part):
-            return True
-
-    return False
+    return any(pattern.search(name_part) for pattern in _DUP_KEYWORD_PATTERNS)
 
 
 def calculate_master_score(
@@ -1247,8 +1259,10 @@ def select_master_file(
         existing_score = calculate_master_score(existing_path, existing_date, logger)
         candidates.append((existing_path, existing_date, existing_score, "existing"))
 
-    # Sort by score (lower is better)
-    candidates.sort(key=lambda x: x[2])
+    # Sort by score (lower is better). On an exact tie an existing file wins:
+    # it is already in place, and promoting an equal incoming file would only
+    # swap two identical files (and did, on every re-import, before v2.4.0).
+    candidates.sort(key=lambda x: (x[2], 0 if x[3] == "existing" else 1))
 
     # The first candidate is the master
     master_path, master_date, master_score, master_origin = candidates[0]
@@ -1270,6 +1284,266 @@ def select_master_file(
     return (master_path, non_masters, master_origin)
 
 
+_DUPLICATE_MODES = ("skip", "overwrite", "rename", "content", "interactive", "redirect")
+
+# Modes in which an incoming file may take over as master from an existing
+# file with IDENTICAL content. skip/content/overwrite never promote: with
+# identical content already in the target there is nothing to gain, and before
+# v2.4.0 promoting there left a second copy behind.
+_PROMOTING_MODES = ("redirect", "rename", "interactive")
+
+_DEFAULT_CONFLICT_DIR = "NameConflicts"
+
+
+class Placement(NamedTuple):
+    """Where an incoming file should go, as decided by resolve_destination().
+
+    dest          : final path, or None to leave the file in the source
+    demote        : existing files (identical content) to move aside first
+    note          : bracketed suffix for the log line, e.g. " [PROMOTED TO MASTER]"
+    redirect_path : redirect directory, which interactive mode may create lazily
+    """
+
+    dest: Path | None
+    demote: list
+    note: str
+    redirect_path: Path | None
+
+
+def _is_within(path: Path, root: Path) -> bool:
+    """True if *path* lies inside the directory tree *root*."""
+    try:
+        path.resolve().relative_to(root.resolve())
+        return True
+    except (ValueError, OSError):
+        return False
+
+
+def resolve_destination(
+    *,
+    source_path: Path,
+    dest_path: Path,
+    duplicate_handling: str,
+    hash_cache,
+    redirect_path,
+    conflict_path,
+    duplicate_keyword: str,
+    logger,
+    creation_date,
+    source_hash,
+    content_duplicates: list,
+    name_conflict: bool,
+    fast_exif: bool = False,
+    comment: str = "",
+    space: int = 4,
+) -> Placement:
+    """
+    Decide where an incoming file goes. Makes no changes to files.
+
+    Three cases, in this order:
+
+    B. content_duplicates is not empty - identical content (same SHA-256) is
+       already in the target. Master selection runs among those files only.
+    C. name_conflict - the natural destination is occupied by a file with
+       DIFFERENT content. This is not a duplicate. The existing file is never
+       moved, renamed or overwritten.
+    A. neither - the file goes to dest_path.
+
+    When B and C both hold (identical content exists elsewhere AND the natural
+    destination is occupied by a different file), the file is handled as a
+    duplicate but can never be promoted, so dest_path is never written.
+
+    Raises:
+        ValueError: duplicate_handling is not a known mode. Before v2.4.0 an
+            unknown mode fell through and overwrote the existing file.
+    """
+    if duplicate_handling not in _DUPLICATE_MODES:
+        raise ValueError(
+            f"Invalid duplicate handling mode: '{duplicate_handling}'. "
+            f"Valid modes: {', '.join(_DUPLICATE_MODES)}"
+        )
+
+    filename = dest_path.name
+    date_dir = dest_path.parent
+
+    def skip(reason: str) -> Placement:
+        logger.info(f"  {source_path}  {comment:>{space}}    skipped - {reason}")
+        return Placement(None, [], "", redirect_path)
+
+    def beside() -> Path:
+        # Unique name in the same date folder, e.g. photo_duplicate.jpg
+        return generate_unique_duplicate_filename(date_dir, filename, duplicate_keyword)
+
+    def to_redirect() -> Path:
+        nonlocal redirect_path
+        if not redirect_path:
+            redirect_path = setup_redirect_directory(
+                date_dir.parent, "Duplicates", logger
+            )
+        candidate = redirect_path / filename
+        if candidate.exists():
+            candidate = generate_unique_duplicate_filename(
+                redirect_path, filename, duplicate_keyword
+            )
+        return candidate
+
+    def to_conflicts() -> Path:
+        # Keep the date folder so it is obvious where the photo belongs.
+        root = conflict_path or (date_dir.parent / _DEFAULT_CONFLICT_DIR)
+        return generate_unique_filename(root / date_dir.name / filename)
+
+    # ---- Case B: identical content already in the target -----------------
+    if content_duplicates:
+        master_path, non_masters, master_origin = select_master_file(
+            source_path,
+            creation_date,
+            content_duplicates,
+            logger,
+            fast_exif=fast_exif,
+        )
+
+        # Promotion needs a mode that allows it and a destination that is
+        # either free or held by one of the identical files (which is then
+        # demoted). It must never displace a file with different content.
+        can_promote = duplicate_handling in _PROMOTING_MODES and not name_conflict
+
+        if master_origin == "incoming" and can_promote:
+            logger.info(
+                f"  MASTER PROMOTION: Incoming file {filename} is the better master"
+            )
+            demote = [f for f in non_masters if f.exists()]
+            for existing_file in demote:
+                logger.info(
+                    f"    DEMOTION: {existing_file.name} will be moved to duplicate location"
+                )
+            return Placement(dest_path, demote, " [PROMOTED TO MASTER]", redirect_path)
+
+        if master_origin == "incoming":
+            why = (
+                f"destination {dest_path.name} holds a different file"
+                if name_conflict
+                else f"'{duplicate_handling}' mode does not promote"
+            )
+            logger.info(
+                f"  MASTER RETAINED: identical content already in target; "
+                f"incoming file not promoted ({why})"
+            )
+            skip_reason = "identical content already in target"
+        else:
+            logger.info(
+                f"  MASTER RETAINED: Existing file {master_path.name} remains as master"
+            )
+            skip_reason = "existing file is better master"
+
+        if duplicate_handling == "skip":
+            return skip(skip_reason)
+
+        if duplicate_handling == "content":
+            return skip("identical content to master")
+
+        if duplicate_handling == "overwrite":
+            # Never overwrite the master - store the incoming file under a new name
+            final = beside()
+            logger.info("    Overwrite blocked - master file protected")
+            return Placement(
+                final,
+                [],
+                f" [RENAMED - master protected -> {final.name}]",
+                redirect_path,
+            )
+
+        if duplicate_handling == "rename":
+            final = beside()
+            return Placement(
+                final, [], f" [RENAMED - not master -> {final.name}]", redirect_path
+            )
+
+        if duplicate_handling == "redirect":
+            final = to_redirect()
+            return Placement(
+                final, [], f" [REDIRECTED - not master -> {final}]", redirect_path
+            )
+
+        if duplicate_handling == "interactive":
+            choice = prompt_user_for_duplicate_action(
+                source_path, dest_path, True, content_duplicates, logger
+            )
+            if choice == "skip":
+                return skip("user choice")
+            if choice == "overwrite":
+                # Even in interactive mode, protect the master
+                final = beside()
+                logger.info("    Overwrite blocked - master file protected")
+                return Placement(
+                    final,
+                    [],
+                    f" [RENAMED - master protected -> {final.name}]",
+                    redirect_path,
+                )
+            if choice == "rename":
+                final = beside()
+                return Placement(
+                    final,
+                    [],
+                    f" [RENAMED - user choice -> {final.name}]",
+                    redirect_path,
+                )
+            if choice == "redirect":
+                final = to_redirect()
+                return Placement(
+                    final, [], f" [REDIRECTED - user choice -> {final}]", redirect_path
+                )
+            raise ValueError(f"Unexpected interactive choice: {choice!r}")
+
+        raise ValueError(f"Unhandled duplicate mode: {duplicate_handling!r}")
+
+    # ---- Case C: same name, different content - NOT a duplicate ----------
+    if name_conflict:
+        if duplicate_handling == "skip":
+            return skip("name conflict, different content")
+
+        if duplicate_handling in ("content", "rename", "overwrite"):
+            final = beside()
+            if duplicate_handling == "overwrite":
+                logger.info(
+                    "    Overwrite blocked - existing file has different content"
+                )
+            return Placement(
+                final, [], f" [RENAMED - name conflict -> {final.name}]", redirect_path
+            )
+
+        if duplicate_handling == "redirect":
+            final = to_conflicts()
+            return Placement(final, [], f" [NAME CONFLICT -> {final}]", redirect_path)
+
+        if duplicate_handling == "interactive":
+            choice = prompt_user_for_name_conflict(source_path, dest_path)
+            if choice == "skip":
+                return skip("user choice")
+            if choice == "keep":
+                final = beside()
+                return Placement(
+                    final,
+                    [],
+                    f" [RENAMED - user choice -> {final.name}]",
+                    redirect_path,
+                )
+            if choice == "conflicts":
+                final = to_conflicts()
+                return Placement(
+                    final,
+                    [],
+                    f" [NAME CONFLICT - user choice -> {final}]",
+                    redirect_path,
+                )
+            raise ValueError(f"Unexpected interactive choice: {choice!r}")
+
+        raise ValueError(f"Unhandled duplicate mode: {duplicate_handling!r}")
+
+    # ---- Case A: nothing in the way --------------------------------------
+    return Placement(dest_path, [], "", redirect_path)
+
+
 def handle_file_operation(
     source_path: Path,
     dest_path: Path,
@@ -1286,207 +1560,108 @@ def handle_file_operation(
     filename: str,
     flag_action: str,
     fast_exif=False,
+    conflict_path: Path = None,
 ):
     """
-    Handle file operation with comprehensive duplicate detection and various handling modes.
+    Place one incoming file, with duplicate and name-conflict handling.
+
+    Content identity is decided only by SHA-256. A file that merely shares a
+    name with an existing file is a name conflict, not a duplicate, and the
+    existing file is left exactly as it is. See resolve_destination().
+
+    Fails closed: if the source or an occupied destination cannot be read to
+    compare content, or if the chosen destination turns out to exist, the
+    incoming file is left where it is and nothing is overwritten.
 
     Returns:
         int: 1 if file was processed successfully, 0 otherwise
     """
-    duplicate_action = ""
-
-    # Check for filename-based duplicates
-    filename_exists = dest_path.exists()
-
-    # Check for content-based duplicates using hash cache (if enabled)
-    content_duplicates = []
+    # ---- Find identical content already in the target --------------------
     source_hash = None
+    content_duplicates = []
     if hash_cache:
         source_hash = calculate_file_hash(source_path)
-        if source_hash:
-            content_duplicates = hash_cache.find_duplicates(source_path, source_hash)
+        if not source_hash:
+            logger.error(f"Cannot read {source_path} to compare content; left in place")
+            return 0
+        # Copy the list (demotions mutate the cache) and drop stale entries.
+        content_duplicates = [
+            p
+            for p in hash_cache.find_duplicates(source_path, source_hash)
+            if p.exists()
+        ]
 
-    # Determine if we have any kind of duplicate
-    has_filename_duplicate = filename_exists
-    has_content_duplicate = len(content_duplicates) > 0
-
-    # Log conflict information if duplicates detected
-    if has_filename_duplicate or has_content_duplicate:
-        conflict_reasons = []
-        if has_filename_duplicate:
-            conflict_reasons.append(f"filename conflict at {dest_path}")
-        if has_content_duplicate:
-            conflict_reasons.append("content duplicate (SHA-256 match)")
-            for dup_path in content_duplicates:
-                logger.info(
-                    f"  DUPLICATE CONFLICT: {filename} matches existing file {dup_path} (reason: identical content)"
-                )
-
-        # Log combined reason if both types of conflict
-        if has_filename_duplicate and has_content_duplicate:
-            logger.info(
-                f"  DUPLICATE CONFLICT: {filename} -> {dest_path} (reason: filename AND content match)"
-            )
-        elif has_filename_duplicate:
-            logger.info(
-                f"  DUPLICATE CONFLICT: {filename} -> {dest_path} (reason: filename exists)"
-            )
-
-    # Handle different duplicate scenarios based on mode
-    final_dest_path = dest_path
-    files_to_demote = []  # Existing files that need to be moved to duplicate location
-
-    if has_filename_duplicate or has_content_duplicate:
-        # Collect all conflicting files for master selection
-        all_conflicting_files = set()
-        if has_filename_duplicate and dest_path.exists():
-            all_conflicting_files.add(dest_path)
-        if has_content_duplicate:
-            all_conflicting_files.update(content_duplicates)
-
-        # Perform master selection to determine which file should be the master
-        master_path, non_masters, master_origin = select_master_file(
-            source_path,
-            creation_date,
-            list(all_conflicting_files),
-            logger,
-            fast_exif=fast_exif,
-        )
-
-        # Check if incoming file is the master
-        incoming_is_master = master_origin == "incoming"
-
-        if incoming_is_master:
-            # Incoming file is the better master - need to demote existing file(s)
-            logger.info(
-                f"  MASTER PROMOTION: Incoming file {filename} is the better master"
-            )
-
-            # Demote all non-master files (existing files in target)
-            for existing_file in non_masters:
-                if existing_file.exists():
-                    files_to_demote.append(existing_file)
-                    logger.info(
-                        f"    DEMOTION: {existing_file.name} will be moved to duplicate location"
-                    )
-
-            # The incoming file will go to the intended destination
-            final_dest_path = dest_path
-            duplicate_action = " [PROMOTED TO MASTER]"
-
+    # ---- Is the natural destination occupied, and by what? ---------------
+    # Never trust the name: hash the occupant unless the cache already says
+    # it is identical. This also covers -N, where there is no cache at all.
+    name_conflict = False
+    dest_is_duplicate = False
+    if dest_path.exists():
+        if dest_path in content_duplicates:
+            dest_is_duplicate = True
         else:
-            # An existing file is the master - handle incoming file per duplicate mode
-            logger.info(
-                f"  MASTER RETAINED: Existing file {master_path.name} remains as master"
-            )
-
-            # Now handle the incoming file according to duplicate_handling mode
-            if duplicate_handling == "skip":
-                duplicate_action = " [SKIPPED - not master]"
-                logger.info(
-                    f"  {source_path}  {comment:>{space}}    skipped - existing file is better master"
+            if source_hash is None:
+                source_hash = calculate_file_hash(source_path)
+            dest_hash = calculate_file_hash(dest_path)
+            if not source_hash or not dest_hash:
+                logger.error(
+                    f"Cannot compare {source_path} with existing {dest_path}; "
+                    "left in place"
                 )
                 return 0
+            if dest_hash == source_hash:
+                content_duplicates.append(dest_path)
+                dest_is_duplicate = True
+            else:
+                name_conflict = True
 
-            elif duplicate_handling == "overwrite":
-                # Don't overwrite the master - instead rename the incoming file
-                final_dest_path = generate_unique_duplicate_filename(
-                    dest_path.parent, filename, duplicate_keyword
-                )
-                duplicate_action = (
-                    f" [RENAMED - master protected -> {final_dest_path.name}]"
-                )
-                logger.info("    Overwrite blocked - master file protected")
+    # ---- Log what was found ----------------------------------------------
+    for dup_path in content_duplicates:
+        logger.info(
+            f"  DUPLICATE CONFLICT: {filename} matches existing file {dup_path} (reason: identical content)"
+        )
+    if dest_is_duplicate:
+        logger.info(
+            f"  DUPLICATE CONFLICT: {filename} -> {dest_path} (reason: filename AND content match)"
+        )
+    if name_conflict:
+        logger.info(
+            f"  NAME CONFLICT: {filename} -> {dest_path} (different content; not a duplicate)"
+        )
 
-            elif duplicate_handling == "rename":
-                final_dest_path = generate_unique_duplicate_filename(
-                    dest_path.parent, filename, duplicate_keyword
-                )
-                duplicate_action = f" [RENAMED - not master -> {final_dest_path.name}]"
+    # ---- Decide ----------------------------------------------------------
+    placement = resolve_destination(
+        source_path=source_path,
+        dest_path=dest_path,
+        duplicate_handling=duplicate_handling,
+        hash_cache=hash_cache,
+        redirect_path=redirect_path,
+        conflict_path=conflict_path,
+        duplicate_keyword=duplicate_keyword,
+        logger=logger,
+        creation_date=creation_date,
+        source_hash=source_hash,
+        content_duplicates=content_duplicates,
+        name_conflict=name_conflict,
+        fast_exif=fast_exif,
+        comment=comment,
+        space=space,
+    )
+    if placement.dest is None:
+        return 0
 
-            elif duplicate_handling == "content":
-                if has_content_duplicate:
-                    # Identical content - skip
-                    duplicate_action = " [SKIPPED - identical content]"
-                    logger.info(
-                        f"  {source_path}  {comment:>{space}}    skipped - identical content to master"
-                    )
-                    return 0
-                else:
-                    # Different content - rename
-                    final_dest_path = generate_unique_duplicate_filename(
-                        dest_path.parent, filename, duplicate_keyword
-                    )
-                    duplicate_action = (
-                        f" [RENAMED - different from master -> {final_dest_path.name}]"
-                    )
+    final_dest_path = placement.dest
+    files_to_demote = placement.demote
+    duplicate_action = placement.note
+    redirect_path = placement.redirect_path
 
-            elif duplicate_handling == "interactive":
-                choice = prompt_user_for_duplicate_action(
-                    source_path,
-                    dest_path,
-                    has_content_duplicate,
-                    content_duplicates,
-                    logger,
-                )
-                if choice == "skip":
-                    duplicate_action = " [SKIPPED - user choice]"
-                    logger.info(
-                        f"  {source_path}  {comment:>{space}}    skipped - user choice"
-                    )
-                    return 0
-                elif choice == "overwrite":
-                    # Even in interactive mode, protect the master
-                    final_dest_path = generate_unique_duplicate_filename(
-                        dest_path.parent, filename, duplicate_keyword
-                    )
-                    duplicate_action = (
-                        f" [RENAMED - master protected -> {final_dest_path.name}]"
-                    )
-                    logger.info("    Overwrite blocked - master file protected")
-                elif choice == "rename":
-                    final_dest_path = generate_unique_duplicate_filename(
-                        dest_path.parent, filename, duplicate_keyword
-                    )
-                    duplicate_action = (
-                        f" [RENAMED - user choice -> {final_dest_path.name}]"
-                    )
-                elif choice == "redirect":
-                    if not redirect_path:
-                        redirect_path = setup_redirect_directory(
-                            dest_path.parent.parent, "Duplicates", logger
-                        )
-                    final_dest_path = redirect_path / filename
-                    if final_dest_path.exists():
-                        final_dest_path = generate_unique_duplicate_filename(
-                            redirect_path, filename, duplicate_keyword
-                        )
-                    duplicate_action = (
-                        f" [REDIRECTED - user choice -> {final_dest_path}]"
-                    )
-
-            elif duplicate_handling == "redirect":
-                if not redirect_path:
-                    redirect_path = setup_redirect_directory(
-                        dest_path.parent.parent, "Duplicates", logger
-                    )
-                final_dest_path = redirect_path / filename
-                if final_dest_path.exists():
-                    final_dest_path = generate_unique_duplicate_filename(
-                        redirect_path, filename, duplicate_keyword
-                    )
-                duplicate_action = f" [REDIRECTED - not master -> {final_dest_path}]"
-
-    # Perform the actual file operation
+    # ---- Act -------------------------------------------------------------
     try:
-        # First, demote any existing files if incoming file is promoted to master
+        # First, demote existing identical files if the incoming one is master
         if files_to_demote and not dryrun:
             for demoted_file in files_to_demote:
                 # Determine where to move the demoted file
-                if (
-                    duplicate_handling == "redirect"
-                    or duplicate_handling == "interactive"
-                ):
+                if duplicate_handling in ("redirect", "interactive"):
                     # Move to redirect directory
                     if not redirect_path:
                         redirect_path = setup_redirect_directory(
@@ -1508,15 +1683,18 @@ def handle_file_operation(
 
                 try:
                     # Move the demoted file
+                    demoted_dest.parent.mkdir(parents=True, exist_ok=True)
                     shutil.move(str(demoted_file), str(demoted_dest))
                     logger.info(f"    DEMOTED: {demoted_file.name} -> {demoted_dest}")
 
-                    # Update hash cache - remove old location, add new location
+                    # Update hash cache - remove old location; keep the new
+                    # one only if it is still inside the target tree.
                     if hash_cache:
                         hash_cache.invalidate_file(demoted_file)
-                        demoted_hash = calculate_file_hash(demoted_dest)
-                        if demoted_hash:
-                            hash_cache.add_file(demoted_dest, demoted_hash)
+                        if _is_within(demoted_dest, hash_cache.target_dir):
+                            demoted_hash = calculate_file_hash(demoted_dest)
+                            if demoted_hash:
+                                hash_cache.add_file(demoted_dest, demoted_hash)
 
                 except Exception as e:
                     logger.error(
@@ -1530,6 +1708,16 @@ def handle_file_operation(
                 logger.info(f"    WOULD DEMOTE: {demoted_file.name} [DRY RUN]")
 
         if not dryrun:
+            # Last line of defence: nothing in this function may overwrite an
+            # existing file. Reached only if a demotion above failed or the
+            # destination appeared since it was chosen.
+            if final_dest_path.exists():
+                logger.error(
+                    f"Refusing to overwrite existing file {final_dest_path}; "
+                    f"{source_path} left in place"
+                )
+                return 0
+
             # Ensure destination directory exists
             final_dest_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -1538,8 +1726,16 @@ def handle_file_operation(
             else:
                 shutil.copy2(str(source_path), str(final_dest_path))
 
-            # Update hash cache with new file (if enabled)
-            if hash_cache and source_hash:
+            # Record the new file in the hash cache - but only if it landed in
+            # the target tree. A file sent to a redirect or conflicts folder
+            # outside the target is not part of the collection, and counting
+            # it would make a later identical file look like a duplicate of
+            # something the collection does not hold.
+            if (
+                hash_cache
+                and source_hash
+                and _is_within(final_dest_path, hash_cache.target_dir)
+            ):
                 hash_cache.add_file(final_dest_path, source_hash)
 
         # Format timestamp in MariaDB format (YYYY-MM-DD HH:MM:SS)
@@ -1588,18 +1784,53 @@ def prompt_user_for_duplicate_action(
         print("  o) Overwrite existing file(s)")
         print("  r) Rename with suffix")
         print("  R) Redirect to duplicates directory")
-        choice = input("Your choice [s/o/r/R]: ").lower().strip()
+        raw = input("Your choice [s/o/r/R]: ").strip()
 
+        # "R" and "r" are different answers, so test the capital before
+        # lower-casing. (Before v2.4.0 "R" was lower-cased and meant rename.)
+        if raw == "R" or raw.lower() == "redirect":
+            return "redirect"
+        choice = raw.lower()
         if choice in ["s", "skip"]:
             return "skip"
         elif choice in ["o", "overwrite"]:
             return "overwrite"
         elif choice in ["r", "rename"]:
             return "rename"
-        elif choice in ["R", "redirect"]:
-            return "redirect"
         else:
             print("Invalid choice. Please enter s, o, r, or R.")
+
+
+def prompt_user_for_name_conflict(source_path: Path, dest_path: Path):
+    """
+    Prompt for a file whose name is taken by a DIFFERENT file in the target.
+
+    There is deliberately no overwrite choice: the two files are different
+    photos and the existing one is never replaced.
+
+    Returns:
+        str: 'skip', 'keep' (store beside the existing file under a new name),
+             or 'conflicts' (send to the conflicts folder)
+    """
+    print(f"\nName conflict for: {source_path.name}")
+    print(f"A different file already exists at: {dest_path}")
+    print("The two files have different content; this is not a duplicate.")
+
+    while True:
+        print("\nChoose action:")
+        print("  s) Skip this file (leave it in the source)")
+        print("  k) Keep both (store the incoming file under a new name)")
+        print("  c) Send the incoming file to the conflicts folder")
+        choice = input("Your choice [s/k/c]: ").strip().lower()
+
+        if choice in ["s", "skip"]:
+            return "skip"
+        elif choice in ["k", "keep"]:
+            return "keep"
+        elif choice in ["c", "conflicts"]:
+            return "conflicts"
+        else:
+            print("Invalid choice. Please enter s, k, or c.")
 
 
 def recursive_walk(
@@ -1616,6 +1847,7 @@ def recursive_walk(
     duplicate_keyword="duplicate",
     hash_cache=None,
     fast_exif=False,
+    conflict_dir=_DEFAULT_CONFLICT_DIR,
 ):
     """
     Recursively walk through directories and process matching files.
@@ -1637,6 +1869,20 @@ def recursive_walk(
     redirect_path = None
     if duplicate_handling == "redirect":
         redirect_path = setup_redirect_directory(destination_dir, redirect_dir, logger)
+    elif duplicate_handling == "interactive":
+        # Interactive mode can redirect too. Honour -R (it used to be ignored
+        # here, always falling back to <target>/Duplicates) but do not create
+        # the directory unless the user actually picks redirect.
+        redirect_path = Path(redirect_dir)
+        if not redirect_path.is_absolute():
+            redirect_path = destination_dir / redirect_path
+
+    # Folder for files whose name is taken by a DIFFERENT file in the target.
+    # Resolved like the redirect directory (relative = under the target) but
+    # only created when a conflict is actually filed there.
+    conflict_path = Path(conflict_dir)
+    if not conflict_path.is_absolute():
+        conflict_path = destination_dir / conflict_path
 
     # Initialize counters for statistics
     total_files = 0
@@ -1677,6 +1923,7 @@ def recursive_walk(
                     redirect_path,
                     duplicate_keyword,
                     fast_exif=fast_exif,
+                    conflict_path=conflict_path,
                 )
 
                 # Report progress periodically to log
@@ -1704,6 +1951,7 @@ def moveFile(
     redirect_path=None,
     duplicate_keyword="duplicate",
     fast_exif=False,
+    conflict_path=None,
 ):
     """
     Move or copy a file to the destination directory, organizing by date.
@@ -1809,6 +2057,7 @@ def moveFile(
                 filename,
                 flagM,
                 fast_exif=fast_exif,
+                conflict_path=conflict_path,
             )
         elif exif_only == "fs" and comment.isspace():
             # Skip files with EXIF when exifOnly is "fs" (only process files without EXIF)
@@ -1962,6 +2211,8 @@ IMPORTANT NOTES:
         "-D",
         "--duplicate-handling",
         default="skip",
+        choices=_DUPLICATE_MODES,
+        metavar="MODE",
         help="Duplicate handling strategy when files with same name or content exist: 'skip' (default) = skip duplicates, safest option; 'overwrite' = replace existing files, USE WITH CAUTION; 'rename' = add '_duplicate' suffix to create unique names; 'content' = skip only if content identical (SHA-256), rename if name conflicts but different content; 'interactive' = prompt user for each duplicate with full context; 'redirect' = move duplicates to separate directory (see -R option). Content-based modes use comprehensive SHA-256 checking for accuracy.",
         dest="duplicate_handling",
     )
@@ -1980,6 +2231,14 @@ IMPORTANT NOTES:
         default="Duplicates",
         help="Directory name for duplicate files when using '-D redirect' mode. Can be relative (created under destination) or absolute path. Examples: 'MyDuplicates', 'Archive/Duplicates', '/backup/duplicates'. Duplicates maintain date organization within this directory. Only used with '--duplicate-handling redirect' [default: Duplicates]",
         dest="redirect_dir",
+    )
+
+    parser.add_argument(
+        "--conflict-dir",
+        default=_DEFAULT_CONFLICT_DIR,
+        help="Directory for NAME CONFLICTS in '-D redirect' mode: an incoming file whose name and date folder are already taken by a DIFFERENT file (different content). Such a file is not a duplicate, so it is never sent to the redirect directory and the existing file is never touched; it is filed here under its YYYY_MM_DD folder for you to place by hand. Can be relative (created under destination) or an absolute path. Created only when first needed [default: NameConflicts]",
+        dest="conflict_dir",
+        metavar="DIR",
     )
 
     parser.add_argument(
@@ -2213,7 +2472,7 @@ def main(args=None):
     start_time = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     logger.info("=" * 80)
     logger.info("orgphoto - Photo Organization Tool")
-    logger.info(f"Version: {__version__} (Release Date: 2026-05-12)")
+    logger.info(f"Version: {__version__} (Release Date: {__release_date__})")
     logger.info(f"Session Started: {start_time}")
     logger.info("=" * 80)
     logger.debug("Command-line options: %s", vars(parsed_args))
@@ -2281,6 +2540,7 @@ def main(args=None):
         duplicate_keyword=parsed_args.duplicate_keyword,
         hash_cache=hash_cache,
         fast_exif=fast_exif,
+        conflict_dir=parsed_args.conflict_dir,
     )
 
     # Log script end
