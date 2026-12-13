@@ -11,7 +11,13 @@ matching GitHub Releases with the prebuilt Windows `op.exe` attached as of v2.2.
 
 ## [Unreleased]
 
-Nothing in flight. Open issues and PRs:
+### Documentation
+- `docs/performance.md`: added image decoding benchmarks (hard disk library,
+  threads versus processes, free-threaded Python) as design notes.
+- `docs/performance.md`: corrected the `-N` and `overwrite` descriptions,
+  which still described behaviour from before v2.4.0.
+
+Open issues and PRs:
 - https://github.com/johnzastrow/orgphoto/issues
 - https://github.com/johnzastrow/orgphoto/pulls
 
