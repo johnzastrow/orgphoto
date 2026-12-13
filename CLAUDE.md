@@ -88,12 +88,13 @@ The application processes images and videos with these key features:
 - **Batch operations**: Copy or move operations with dry-run support
 - **Comprehensive duplicate detection**: By default, performs SHA-256 checking of each incoming file against ALL existing files in target directory (not just same filename)
 - **Advanced duplicate handling**: Six modes for handling duplicate files:
-  - `skip` (default) - Skip if filename exists or identical content found
-  - `overwrite` - Always replace existing files
-  - `rename` - Add numeric suffix to duplicates (e.g., `photo_001.jpg`)
+  - `skip` (default) - Skip if filename exists or identical content found; target never changed
+  - `overwrite` - Legacy name; behaves like `rename`. Nothing is ever overwritten (v2.4.0)
+  - `rename` - Store the incoming file with a keyword suffix (e.g., `photo_duplicate.jpg`)
   - `content` - Compare file hashes; skip identical content, rename different content
   - `interactive` - Prompt user for each duplicate
-  - `redirect` - Move duplicates to separate directory with intelligent renaming
+  - `redirect` - Move content duplicates to the redirect directory (`-R`); send name conflicts to the conflicts directory (`--conflict-dir`)
+- **Name conflict is not a duplicate (v2.4.0)**: content identity is decided only by SHA-256. A file whose `YYYY_MM_DD/<name>` is taken by a *different* file never causes the existing file to be moved, renamed or replaced. Keep this invariant: `resolve_destination()` decides, `handle_file_operation()` acts, and `test_conflicts.py` pins the rules
 - **Performance control**: Use `-N` or `--no-comprehensive-check` to disable comprehensive checking for large target directories
 - **Hash caching**: Builds and maintains a persistent SQLite hash database of target files for efficient duplicate detection; only rehashes new or modified files on subsequent runs
 - **Extensible formats**: Supports all file types recognized by hachoir library
@@ -126,14 +127,15 @@ uv run op.py -m -D interactive -j jpg source/ target/  # User can choose redirec
 
 ### Integration with Comprehensive Checking
 - Works with SHA256-based duplicate detection (detects true content duplicates)
-- Works with filename-based conflicts (traditional duplicate detection)
+- Only content duplicates go to the redirect directory, laid out flat (`Duplicates/photo.jpg`)
+- Name conflicts (same name, different content) go to `NameConflicts/YYYY_MM_DD/` or `--conflict-dir DIR`
 - Maintains all existing comprehensive checking benefits
 
 ## File Organization
 
 - `op.py` - Main application (CLI parsing, file processing, EXIF extraction, cache)
 - `op.spec` - PyInstaller specification file for the Windows build
-- `test_op.py`, `test_v210.py` - pytest test suites (71 tests as of v2.2.4)
+- `test_op.py`, `test_v210.py`, `test_conflicts.py` - pytest test suites (109 tests as of v2.4.0)
 - `.github/workflows/build.yml` - CI: tests on Linux + Windows, builds .exe, attaches to GitHub Release on tag push
 - `docs/` - Topic deep-dives (usage, performance, duplicate handling, etc.)
 - `testing/` - Sample photo fixtures for manual / exploratory testing
@@ -151,9 +153,20 @@ uv run op.py -m -D interactive -j jpg source/ target/  # User can choose redirec
    - MINOR: New features, significant enhancements (like new default behavior)
    - PATCH: Bug fixes, minor improvements, documentation updates
 
-**Current version: 2.2.5** (as of 2026-05-12)
+**Current version: 2.4.0** (as of 2026-12-13)
 
 **Recent version history:**
+- v2.4.0: Safety release. A filename match is no longer treated as a
+  duplicate: content identity is decided only by SHA-256, and a name conflict
+  with different content never moves, renames or replaces the existing file.
+  `-D redirect` sends such files to a new conflicts directory
+  (`--conflict-dir`, default `NameConflicts`). Identical content no longer
+  leaves a second copy in `skip`/`content` modes; master-score ties go to the
+  existing file; `-D` is validated; no operation overwrites an existing
+  destination; interactive `R` works; duplicate keywords match whole tokens.
+  New `test_conflicts.py`. See `CHANGELOG.md` for the full list.
+- v2.3.0: Video recording dates read from the QuickTime `mvhd` atom when
+  hachoir finds none. See `CHANGELOG.md`.
 - v2.2.5: Cross-platform fix for the v2.2.4 master-score guard. Linux's
   `mktime()` accepts pre-1970 datetimes and returns a negative timestamp, so
   the `try/except OSError` guard from v2.2.4 never fired there — a

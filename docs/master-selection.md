@@ -1,6 +1,8 @@
 # Intelligent Master File Selection (v2.0.0+)
 
-When duplicates are detected, orgphoto automatically decides which file should be the "master" (definitive version). The non-master is then handled according to the active [`-D MODE`](duplicate-handling.md).
+When an incoming file has **identical content** (same SHA-256) to one or more files already in the target, orgphoto decides which copy should be the "master" (the one that keeps its place and name). The non-master is then handled according to the active [`-D MODE`](duplicate-handling.md).
+
+Master selection only compares identical files. Two different files that share a name are a *name conflict*, not a duplicate; they are never ranked against each other and the existing one is never moved (see [duplicate-handling.md](duplicate-handling.md)).
 
 This system is **always on**. No configuration. No flag to opt in.
 
@@ -14,10 +16,13 @@ orgphoto evaluates the incoming file against every conflicting existing file usi
 
 Files **without** common duplicate markers in their filename are preferred.
 
-Detected keywords:
-- English: `copy`, `duplicate`, `version`, `backup`, `alt`, `alternative`
-- Other languages: `copie` (fr), `kopie` (de), `copia` (es/it)
-- Numbered patterns at end: `(1)`, `(2)`, `_copy_1`, `_duplicate_001`, ` 2`
+Detected markers (matched as whole words, not as parts of words):
+- A copy word as the last word of the name, optionally numbered: `copy`, `duplicate`, `version`, `backup`, `alt`, `alternative`, `copie` (fr), `kopie` (de), `copia` (es/it). Examples: `photo_copy`, `photo - Copy`, `photo copy 2`, `photo_duplicate_001`.
+- A leading `Copy of ` (also `Kopie von`, `Copie de`, `Copia de/di`).
+- A bracketed counter at the end: `(1)`, `(2)`.
+- A space and a one- or two-digit counter at the end: `IMG_6446 2`.
+
+Not markers: `Salt.jpg`, `copyright.jpg`, `photocopy.jpg` (the word is part of a longer word), `Trip 2019.jpg` (a longer number is usually part of the name). Versions before v2.4.0 matched substrings and flagged these.
 
 Examples:
 ```
@@ -41,6 +46,10 @@ photo_edited_final.jpg       → length 22
 
 If keyword status and name length tie, the older file wins. First-created tends to be the original.
 
+### Tie — the existing file
+
+If all three are equal, the file already in the target stays master. Re-importing an identical file therefore changes nothing in the target.
+
 ```
 photo.jpg @ 2023-01-15 10:30  → ✓ best (oldest)
 photo.jpg @ 2023-01-15 11:45
@@ -53,14 +62,12 @@ photo.jpg @ 2023-01-16 09:00
 
 ### When the incoming file is master
 
-1. The existing file is **demoted** per the active `-D MODE`:
-   - `-D skip` → still skipped (existing remains in place)
-   - `-D rename` → existing renamed with `_<keyword>` suffix
-   - `-D redirect` → existing moved into the redirect dir
-   - `-D content` → demoted only if content differs
-   - `-D interactive` → user confirms demotion
-   - `-D overwrite` → existing replaced
-2. The incoming file takes the primary position.
+Promotion happens only in `-D rename`, `-D redirect` and `-D interactive`, and only when the incoming file's destination is free or is held by one of the identical copies.
+
+1. The existing identical file is **demoted**:
+   - `-D rename` → renamed in place with the `_<keyword>` suffix
+   - `-D redirect`, `-D interactive` → moved into the redirect dir
+2. The incoming file is stored under its own name.
 3. The log records this as `[PROMOTED TO MASTER]`.
 
 ```
@@ -69,18 +76,18 @@ MASTER SELECTION: Chose photo.jpg as master (incoming)
   Non-masters (1): ['photo_copy.jpg']
 MASTER PROMOTION: Incoming file photo.jpg is the better master
   DEMOTION: photo_copy.jpg will be moved to duplicate location
-  DEMOTED: photo_copy.jpg -> Duplicates/photo_copy_duplicate.jpg
+  DEMOTED: photo_copy.jpg -> Duplicates/photo_copy.jpg
 ```
+
+In `-D skip`, `-D content` and `-D overwrite` there is no promotion: identical content is already in the target, so the target is left as it is and the log says `MASTER RETAINED: identical content already in target; incoming file not promoted`. The same applies in any mode when the incoming file's destination is held by a *different* file.
 
 ### When the existing file is master
 
-1. The existing file is **protected** — never overwritten, never renamed, even in `-D overwrite` mode.
-2. The incoming file follows the active duplicate mode for non-masters:
-   - `-D skip` → incoming skipped
-   - `-D rename` → incoming renamed
-   - `-D redirect` → incoming redirected
-   - `-D overwrite` → incoming renamed (master takes priority over the mode!)
-3. The log records this as `[SKIPPED - not master]` or similar.
+1. The existing file is **protected**: never overwritten, never renamed.
+2. The incoming file follows the active mode:
+   - `-D skip`, `-D content` → incoming skipped
+   - `-D rename`, `-D overwrite` → incoming stored under a new name
+   - `-D redirect` → incoming moved to the redirect dir
 
 ```
 MASTER SELECTION: Chose photo.jpg as master (existing)
@@ -94,35 +101,33 @@ MASTER RETAINED: Existing file photo.jpg remains as master
 
 ## Real-world scenarios
 
-### Consolidating multiple archives
+### Consolidating multiple archives (`-D redirect`)
 
 ```
 archive1/vacation.jpg
 archive2/vacation_copy.jpg
-archive3/vacation (1).jpg
+archive3/vacation (1).jpg        (all three byte-identical)
 ```
 
-→ Master: `vacation.jpg` (no keywords). Others demoted to
-`vacation_copy_duplicate.jpg`, `vacation (1)_duplicate.jpg`.
+→ Master: `vacation.jpg` (no markers). The other two end up in the redirect dir, whatever order the archives are imported in.
 
 ### Mobile import vs computer backup
 
 ```
-Phone:          IMG_1234.jpg      (original)
-Computer backup: IMG_1234 (1).jpg (duplicate)
+Phone:           IMG_1234.jpg      (original)
+Computer backup: IMG_1234 (1).jpg  (identical copy)
 ```
 
-→ Master: `IMG_1234.jpg`. Backup version automatically demoted.
+→ Master: `IMG_1234.jpg`.
 
-### High-quality original vs compressed copy
+### An edited or compressed version is not a duplicate
 
 ```
-photo.jpg            (5 MB, 2023-01-15)
-photo_compressed.jpg (1 MB, 2023-01-16)
+photo.jpg            (5 MB)
+photo_compressed.jpg (1 MB)
 ```
 
-→ Master: `photo.jpg` (shorter name, older date). Compressed copy demoted.
-Note: orgphoto picks based on **filename / date**, not file size or image quality.
+These have different content, so master selection does not apply and both are kept. Finding near-duplicates like this is outside orgphoto's scope.
 
 ---
 

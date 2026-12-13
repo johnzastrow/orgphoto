@@ -853,7 +853,12 @@ class TestIntegrationFixed(unittest.TestCase):
         self.assertTrue(source_file.exists())
 
     def test_rename_duplicate_mode(self):
-        """Rename mode with master selection: incoming promoted, existing demoted."""
+        """Rename mode, same name but DIFFERENT content: both kept, existing untouched.
+
+        Until v2.4.0 this test asserted the opposite (existing file demoted to
+        photo_duplicate.jpg, incoming promoted). That treated a name match as
+        a duplicate; the two files here are different photos.
+        """
         date_dir = self.dest_dir / "2023_05_15"
         _make_file(date_dir / "photo.jpg", b"existing")
         _make_file(self.source_dir / "photo.jpg", b"new content")
@@ -872,16 +877,20 @@ class TestIntegrationFixed(unittest.TestCase):
             with patch("sys.argv", ["op.py"] + args):
                 op.main()
 
-        # Master selection promotes incoming file to primary position,
-        # existing file gets demoted with duplicate suffix
-        self.assertTrue((date_dir / "photo.jpg").exists())
-        self.assertEqual((date_dir / "photo.jpg").read_bytes(), b"new content")
+        # The existing file keeps its name and content; the incoming file is
+        # stored beside it under the duplicate-keyword name.
+        self.assertEqual((date_dir / "photo.jpg").read_bytes(), b"existing")
         renamed = date_dir / "photo_duplicate.jpg"
         self.assertTrue(renamed.exists())
-        self.assertEqual(renamed.read_bytes(), b"existing")
+        self.assertEqual(renamed.read_bytes(), b"new content")
 
     def test_redirect_duplicate_mode(self):
-        """Redirect mode with master selection: incoming promoted, existing demoted to Duplicates/."""
+        """Redirect mode, same name but DIFFERENT content: incoming goes to NameConflicts/.
+
+        Until v2.4.0 this test asserted that the existing file was demoted to
+        Duplicates/ and replaced by the incoming one - a unique photo leaving
+        the collection because of a name match.
+        """
         date_dir = self.dest_dir / "2023_05_15"
         _make_file(date_dir / "photo.jpg", b"existing")
         _make_file(self.source_dir / "photo.jpg", b"new content")
@@ -900,14 +909,15 @@ class TestIntegrationFixed(unittest.TestCase):
             with patch("sys.argv", ["op.py"] + args):
                 op.main()
 
-        # Master selection promotes incoming file to primary position
-        self.assertTrue((date_dir / "photo.jpg").exists())
-        self.assertEqual((date_dir / "photo.jpg").read_bytes(), b"new content")
-        # Demoted file goes to flat Duplicates/ dir with original filename
+        # The existing file is untouched.
+        self.assertEqual((date_dir / "photo.jpg").read_bytes(), b"existing")
+        # The incoming file is filed under its date in the conflicts folder.
+        conflict = self.dest_dir / "NameConflicts" / "2023_05_15" / "photo.jpg"
+        self.assertTrue(conflict.exists())
+        self.assertEqual(conflict.read_bytes(), b"new content")
+        # Nothing was sent to the duplicates folder.
         redirect_dir = self.dest_dir / "Duplicates"
-        redirected = redirect_dir / "photo.jpg"
-        self.assertTrue(redirected.exists())
-        self.assertEqual(redirected.read_bytes(), b"existing")
+        self.assertEqual([p for p in redirect_dir.rglob("*") if p.is_file()], [])
 
 
 class TestCacheOnlyMode(unittest.TestCase):
