@@ -27,8 +27,9 @@ usage: op.py [-h] [-m | -c] [-j EXT] [-v] [-x {yes,no,fs}] [-d]
 | `-x {yes,no,fs}` | `--exifOnly` | How to handle files without EXIF: `yes` (default, skip them) / `no` (process, fall back to filesystem date) / `fs` (only process files without EXIF, using filesystem date). |
 | `-d` | `--dryrun`             | Simulate; never touch files. |
 | `-D MODE` | `--duplicate-handling` | `skip` / `overwrite` / `rename` / `content` / `interactive` / `redirect`. See [duplicate-handling.md](duplicate-handling.md). |
-| `-N` | `--no-comprehensive-check` | Skip SHA-256 checking; filename-only conflicts. Faster on huge target trees. |
+| `-N` | `--no-comprehensive-check` | Skip the target-wide SHA-256 check. Only a file occupying the destination name is compared (by content). Faster on huge target trees. |
 | `-R DIR` | `--redirect-dir`       | Directory for redirected duplicates [default: `Duplicates`]. |
+| | `--conflict-dir DIR` | Directory for name conflicts in `-D redirect` mode: incoming files whose name is taken by a *different* file [default: `NameConflicts`]. |
 | `-K WORD` | `--duplicate-keyword` | Keyword inserted into duplicate filenames [default: `duplicate`]. |
 | `-C DIR` | `--cache-dir`          | Where to put `.orgphoto_cache.db`. Default: target dir. Useful when target is on slow storage. |
 | `-B` | `--benchmark`          | Print hash cache build timing and hit rate to stdout. |

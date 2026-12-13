@@ -1,84 +1,104 @@
 # Duplicate Handling
 
-orgphoto detects duplicates two ways:
+orgphoto distinguishes two situations that older versions lumped together:
 
-1. **By filename** — same name in the same date directory.
-2. **By content** — same SHA-256 hash anywhere in the target tree (comprehensive checking; on by default, disable with `-N`).
+| Situation | How it is detected | What it means |
+|-----------|--------------------|---------------|
+| **Content duplicate** | Same SHA-256 hash as a file anywhere in the target tree | The same file is already in the collection. |
+| **Name conflict** | The destination `YYYY_MM_DD/<name>` is taken by a file with a **different** hash | Two different files happen to share a name and date. **Not a duplicate.** |
 
-The `-D MODE` flag controls what happens when a duplicate is detected. All modes respect v2.0's [intelligent master file selection](master-selection.md).
+Since v2.4.0, content identity is decided **only** by SHA-256. A name match on
+its own never causes a file to be moved, renamed, replaced, or sent to the
+duplicates folder. In a name conflict the file already in the target is left
+exactly as it is, in every mode.
+
+The `-D MODE` flag controls what happens to the incoming file. An unknown mode
+is rejected at startup (exit code 2) before any file is touched.
 
 ---
 
-## Modes
+## What each mode does
+
+| Mode | Content duplicate (identical file already in target) | Name conflict (different file has the name) |
+|------|------------------------------------------------------|---------------------------------------------|
+| `skip` *(default)* | Incoming skipped. Target unchanged. | Incoming skipped and left in the source. Target unchanged. |
+| `content` | Incoming skipped. Target unchanged. | Incoming stored beside the existing file as `<name>_duplicate.<ext>`. |
+| `rename` | Incoming stored as `<name>_duplicate.<ext>`, or promoted (see below). | Incoming stored beside the existing file as `<name>_duplicate.<ext>`. |
+| `overwrite` | Incoming stored as `<name>_duplicate.<ext>`. Nothing is overwritten. | Incoming stored as `<name>_duplicate.<ext>`. Nothing is overwritten. |
+| `redirect` | Non-master copy goes to the redirect directory (`-R`). | Incoming goes to the **conflicts directory** (`--conflict-dir`). |
+| `interactive` | Prompt: skip / overwrite / rename / Redirect. | Prompt: skip / keep both / conflicts folder. |
+
+Notes:
+
+- `_duplicate` is the default keyword; change it with `-K WORD`. If the name is
+  taken, a counter is added: `_duplicate_001`, `_duplicate_002`, ...
+- `overwrite` no longer replaces anything. Identical content needs no
+  replacing, and different content is a different file. The mode is kept so
+  existing scripts keep working; it now behaves like `rename` without
+  promotion.
+- As a last line of defence, orgphoto refuses to write over any existing
+  destination file. If that ever triggers, the incoming file stays in the
+  source and an error is logged.
 
 ### `-D skip` *(default)*
-Skip the incoming file if its filename exists **or** if its content is found anywhere in the target tree.
-
-- **Use case**: safest option; never produce duplicates.
-- **Performance**: medium — requires comprehensive SHA-256 checking.
 
 ```bash
 uv run op.py -c -D skip -j jpg source/ target/
 ```
 
-### `-D content`
-Skip if identical content already exists; rename if the filename conflicts but content differs.
+The safest mode: the target is never changed by a duplicate or a conflict.
+A name conflict is logged as `skipped - name conflict, different content`, so
+search the log for `NAME CONFLICT` to find photos that were not imported.
 
-- Content identical → skip ("skipped - identical content").
-- Filename conflict, different content → rename with `-K` suffix.
-- **Use case**: preserve every unique image while avoiding true content duplicates.
+### `-D content`
 
 ```bash
 uv run op.py -c -D content -j jpg source/ target/
-# photo.jpg with same content → skipped
-# photo.jpg with different content → photo_duplicate.jpg
+# photo.jpg with the same content     -> skipped
+# photo.jpg with different content    -> photo_duplicate.jpg beside the existing photo.jpg
 ```
 
-### `-D rename`
-Always rename duplicates. Never skip, never overwrite.
+Keeps every unique file and no true duplicates.
 
-- First conflict → `<name>_duplicate.<ext>` (or custom keyword via `-K`).
-- Multiple → incremental: `_duplicate_001`, `_duplicate_002`, etc.
-- **Use case**: preserve every file unconditionally.
+### `-D rename`
 
 ```bash
 uv run op.py -c -D rename -K backup -j jpg source/ target/
-# photo.jpg → photo_backup.jpg → photo_backup_001.jpg
+# photo.jpg -> photo_backup.jpg -> photo_backup_001.jpg
 ```
 
-### `-D overwrite`
-Replace existing files without confirmation.
+Keeps every incoming file, duplicates included.
 
-- ⚠️ **Data loss possible** — existing files are replaced.
-- Still honors master protection: a master file is **never** overwritten even in this mode (the incoming file gets renamed instead).
-- **Use case**: only when you're certain the incoming files are authoritative.
+### `-D redirect`
 
 ```bash
-uv run op.py -c -D overwrite -j jpg source/ target/
+uv run op.py -m -D redirect -R /data/Dupes --conflict-dir /data/NameConflicts source/ target/
 ```
+
+- True duplicates go to the redirect directory (`-R DIR`, default
+  `<target>/Duplicates`). The layout there is **flat**: `Dupes/photo.jpg`,
+  then `Dupes/photo_duplicate.jpg` if that name is taken.
+- Name conflicts go to the conflicts directory (`--conflict-dir DIR`, default
+  `<target>/NameConflicts`), under the date folder the file belongs to:
+  `NameConflicts/2024_01_01/IMG_0001.jpg`, then `IMG_0001_001.jpg` if taken.
+  These are unique photos waiting to be filed by hand, typically by renaming
+  them and moving them into the matching date folder.
+- Both options accept a path relative to the target or an absolute path. The
+  conflicts directory is only created when the first conflict is filed, and
+  never in a dry run.
+
+Everything in the redirect directory has an identical copy in the target at
+the time it was moved there. Nothing in the conflicts directory does.
 
 ### `-D interactive`
-Prompt for each conflict with full context.
 
-Shown to the user:
-- Source path, target path
-- Filename conflict location(s)
-- Content duplicate location(s)
-- File sizes and dates
+For a content duplicate:
 
-Options: **s**kip, **o**verwrite, **r**ename, **R**edirect.
-
-```bash
-uv run op.py -c -D interactive -v -j jpg source/ target/
 ```
-
-Example prompt:
-```
-Duplicate detected for: photo.jpg
-Target location: /target/2023_05_01/photo.jpg
+Duplicate detected for: photo_copy.jpg
+Target location: /target/2023_05_01/photo_copy.jpg
 Content duplicates found at:
   - /target/2023_05_01/photo.jpg
-Filename conflict at: /target/2023_05_01/photo.jpg
 
 Choose action:
   s) Skip this file
@@ -88,84 +108,65 @@ Choose action:
 Your choice [s/o/r/R]:
 ```
 
-### `-D redirect`
-Move duplicates to a separate directory (default: `<target>/Duplicates/`).
+`r` and `R` are different answers (rename and redirect). Choosing `o` never
+replaces the master; the incoming file is stored under a new name. `-R` sets
+where `R` sends files.
 
-- The redirect dir mirrors the date-based layout of the main target.
-- Custom path via `-R DIR` (relative to target, or absolute).
-- Custom keyword via `-K WORD`.
+For a name conflict:
 
-```bash
-uv run op.py -c -D redirect -j jpg source/ target/
-# Creates: target/Duplicates/YYYY_MM_DD/photo_duplicate.jpg
 ```
+Name conflict for: IMG_0001.jpg
+A different file already exists at: /target/2024_01_01/IMG_0001.jpg
+The two files have different content; this is not a duplicate.
+
+Choose action:
+  s) Skip this file (leave it in the source)
+  k) Keep both (store the incoming file under a new name)
+  c) Send the incoming file to the conflicts folder
+Your choice [s/k/c]:
+```
+
+There is no overwrite choice for a name conflict.
 
 ---
 
-## Redirect mode details
+## Master selection and promotion
 
-When `-D redirect` is active, the duplicate flow becomes:
+When identical content is already in the target, [master selection](master-selection.md)
+decides which copy has the better name. It only ever compares files with the
+**same SHA-256**.
 
-1. Detect duplicate (filename or content).
-2. Determine master via [master selection](master-selection.md).
-3. Move the non-master into the redirect directory.
-4. Maintain the `YYYY_MM_DD/` subdirectory layout inside the redirect dir.
-5. Apply the duplicate keyword: `<name>_duplicate.<ext>`, incremental suffixes if collisions.
+| Mode | Master is *existing* | Master is *incoming* |
+|------|---------------------|----------------------|
+| `skip`, `content` | Incoming skipped | Incoming skipped (no promotion) |
+| `overwrite` | Incoming stored under a new name | Incoming stored under a new name (no promotion) |
+| `rename` | Incoming stored under a new name | Existing renamed `_duplicate`, incoming takes its own name |
+| `redirect` | Incoming to redirect dir | Existing to redirect dir, incoming takes its own name |
+| `interactive` | Prompt | Existing to redirect dir, incoming takes its own name |
 
-### Layout
+Two further rules:
 
-```
-target/
-├── 2023_01_01/
-│   ├── photo1.jpg
-│   └── photo2.jpg
-├── 2023_01_02/
-│   └── photo3.jpg
-└── Duplicates/
-    ├── 2023_01_01/
-    │   ├── photo1_duplicate.jpg
-    │   └── photo1_duplicate_001.jpg
-    └── 2023_01_02/
-        └── photo3_copy.jpg
-```
-
-### `-R` examples
-
-```bash
-# Relative — under the target dir
-uv run op.py -c -D redirect -R Archive/Duplicates ...
-# → target/Archive/Duplicates/YYYY_MM_DD/...
-
-# Absolute — anywhere on the filesystem
-uv run op.py -c -D redirect -R /backup/duplicates ...
-# → /backup/duplicates/YYYY_MM_DD/...
-```
-
-### `-K` examples
-
-```bash
-uv run op.py -c -D redirect -K copy ...
-# → photo_copy.jpg
-
-uv run op.py -c -D redirect -K version ...
-# → photo_version.jpg
-```
+- **A tie goes to the existing file.** Re-importing an identical file with the
+  same name and date changes nothing in the target.
+- **Promotion never displaces a different file.** If the incoming file's
+  destination is held by a file with different content, the incoming file is
+  treated as the non-master even if its name scores better.
 
 ---
 
 ## Comprehensive duplicate detection (SHA-256)
 
-By default, orgphoto **hashes every existing file in the target tree** at startup and checks each incoming file against the resulting in-memory map. This catches content duplicates regardless of filename.
+By default, orgphoto hashes every existing file in the target tree at startup
+and checks each incoming file against the result. This catches content
+duplicates regardless of filename.
 
-The hash cache is persistent (`.orgphoto_cache.db` in the target dir), validated via mtime+size on each run. Unchanged files are skipped — only new or modified files get rehashed. See [performance.md](performance.md) for details and tuning.
+The hash cache is persistent (`.orgphoto_cache.db` in the target dir),
+validated via mtime+size on each run. Unchanged files are not rehashed. See
+[performance.md](performance.md) for details and tuning.
 
-### What gets checked
-
-| Aspect | Result |
-|--------|--------|
-| Same SHA-256 hash, any filename, anywhere in target | **Content duplicate** |
-| Same filename, same date directory, any content | **Filename conflict** |
-| Both at the same time | Both detected; mode decides outcome |
+Files that orgphoto places outside the target tree (a redirect or conflicts
+directory on another path) are not added to the cache: they are not part of
+the collection.
 
 ### Disabling
 
@@ -173,24 +174,33 @@ The hash cache is persistent (`.orgphoto_cache.db` in the target dir), validated
 uv run op.py -c -N -D rename ...
 ```
 
-`-N` / `--no-comprehensive-check` skips the hash-cache build entirely. Useful when:
-- The target has **>50,000 files** and you don't need content-based dedup.
-- Target is on a slow network share where reading all files is impractical.
-- You only care about filename conflicts.
-
-In `-N` mode, the modes `skip`, `content`, and `overwrite` fall back to filename-only behavior. `rename` and `redirect` work identically with or without `-N`.
+`-N` / `--no-comprehensive-check` skips the hash-cache build. orgphoto then
+cannot see identical content stored under a *different* name or date folder,
+so such files are imported as new. It still never trusts a name: when the
+destination is occupied, the incoming file and that one existing file are
+hashed and compared, and the result is handled as a content duplicate or a
+name conflict exactly as described above.
 
 ---
 
-## Mode × master selection cheat sheet
+## Log lines
 
-When duplicates are detected, [master selection](master-selection.md) picks the "best" file from {incoming, existing}. The chosen mode then dictates how the non-master is handled:
+```
+  DUPLICATE CONFLICT: photo_copy.jpg matches existing file <path> (reason: identical content)
+  DUPLICATE CONFLICT: photo.jpg -> <path> (reason: filename AND content match)
+  NAME CONFLICT: IMG_0001.jpg -> <path> (different content; not a duplicate)
+  <source>  <date> moved <dir> [REDIRECTED - not master -> <path>]
+  <source>  <date> moved <dir> [NAME CONFLICT -> <path>]
+  <source>  skipped - name conflict, different content
+```
 
-| Mode | Master is *existing* | Master is *incoming* |
-|------|---------------------|----------------------|
-| `skip` | Skip incoming | Demote existing, place incoming |
-| `overwrite` | **Protect master** — rename incoming | Demote existing, place incoming |
-| `rename` | Rename incoming | Demote existing, place incoming |
-| `content` | Check content first, then act | Demote existing if different |
-| `interactive` | Master indicated in prompt | Demote existing with confirmation |
-| `redirect` | Redirect incoming | Demote existing into redirect dir |
+---
+
+## Changed in v2.4.0
+
+Before v2.4.0 a name conflict was run through master selection as if it were a
+duplicate. Depending on names and dates, the incoming file or the file already
+in the target was renamed `_duplicate` or moved to the redirect directory even
+though its content was unique. If you ran `-D redirect` with an earlier
+version, the redirect directory may hold unique photos; compare them with the
+target before deleting anything from it.

@@ -2213,7 +2213,7 @@ IMPORTANT NOTES:
         default="skip",
         choices=_DUPLICATE_MODES,
         metavar="MODE",
-        help="Duplicate handling strategy when files with same name or content exist: 'skip' (default) = skip duplicates, safest option; 'overwrite' = replace existing files, USE WITH CAUTION; 'rename' = add '_duplicate' suffix to create unique names; 'content' = skip only if content identical (SHA-256), rename if name conflicts but different content; 'interactive' = prompt user for each duplicate with full context; 'redirect' = move duplicates to separate directory (see -R option). Content-based modes use comprehensive SHA-256 checking for accuracy.",
+        help="What to do with an incoming file that is a content duplicate (identical SHA-256 already in the target) or a name conflict (its name is taken by a DIFFERENT file). A name conflict is never treated as a duplicate and the existing file is never touched. 'skip' (default) = leave the incoming file in the source in both cases; 'content' = skip identical content, store a name conflict beside the existing file with a '_duplicate' suffix; 'rename' = always store the incoming file, with a '_duplicate' suffix; 'overwrite' = kept for compatibility, behaves like rename: nothing is ever overwritten; 'interactive' = prompt for each case; 'redirect' = move duplicates to the redirect directory (-R) and name conflicts to the conflicts directory (--conflict-dir).",
         dest="duplicate_handling",
     )
 
@@ -2221,7 +2221,7 @@ IMPORTANT NOTES:
         "-N",
         "--no-comprehensive-check",
         action="store_true",
-        help="Disable comprehensive SHA-256 content checking for significant performance improvement. By default, every incoming file is checked against ALL existing target files for true duplicate detection. This flag limits checking to filename conflicts only, dramatically faster for large target directories (>50,000 files) but may miss content duplicates with different names. Use for speed when content accuracy is less critical.",
+        help="Disable comprehensive SHA-256 content checking for significant performance improvement. By default, every incoming file is checked against ALL existing target files for true duplicate detection. With this flag only a file that occupies the destination name is compared (still by content, never by name alone), which is dramatically faster for large target directories (>50,000 files) but misses content duplicates stored under a different name or date. Use for speed when content accuracy is less critical.",
         dest="no_comprehensive_check",
     )
 

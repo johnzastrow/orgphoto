@@ -17,6 +17,85 @@ Nothing in flight. Open issues and PRs:
 
 ---
 
+## [2.4.0] — 2026-12-13
+
+Safety release. **Behaviour changes** in every `-D` mode; read "Changed" before
+upgrading a scheduled job.
+
+### Fixed
+- **A filename match was treated as a duplicate.** A file whose name and date
+  folder matched an existing file went through master selection even when its
+  content was different. With `-D redirect` a unique photo was sent to the
+  duplicates directory, and when the incoming file had the older date it was
+  the photo *already in the target* that was moved out. With `-D rename`, and
+  with the default `-D skip` when the incoming file was older, the existing
+  file was renamed `_duplicate`. Content identity is now decided only by
+  SHA-256, and in a name conflict the existing file is never moved, renamed
+  or replaced.
+- **Default `skip` mode created duplicates.** When an incoming file had the
+  same content as an existing file but a "better" name, the existing file was
+  renamed `_duplicate` and the incoming one copied in, leaving two identical
+  files. `skip` and `content` now leave the target untouched.
+- **A misspelt `-D` value overwrote files.** An unknown mode (for example
+  `-D redirct`) fell through every branch and the incoming file replaced the
+  existing one. `-D` is now validated by the argument parser (exit code 2
+  before anything is touched) and the dispatcher raises on an unknown mode.
+- **Identical files swapped places on re-import.** A master-score tie went to
+  the incoming file, so importing an identical, identically named file moved
+  the existing copy to the duplicates directory and put the new copy in its
+  place. Ties now go to the existing file.
+- **Interactive `R` (redirect) was read as `r` (rename).**
+- **Interactive mode ignored `-R`** and always redirected to
+  `<target>/Duplicates`.
+- **Duplicate keywords matched substrings.** `Salt.jpg` (alt),
+  `copyright.jpg` (copy) and similar names were scored as copies and lost
+  master selection. Markers now match whole tokens at the end of the name
+  (`photo_copy`, `photo copy 2`, `photo (1)`, `photo_duplicate_001`) or a
+  leading `Copy of`. A trailing space-number counts only for one or two
+  digits, so `Trip 2019.jpg` is no longer flagged.
+- **Files placed outside the target were recorded in the hash cache**, so a
+  redirect directory on another path was treated as part of the collection
+  for the rest of the run.
+- The log header printed a fixed release date (2026-05-12).
+
+### Added
+- **`--conflict-dir DIR`** (default `NameConflicts`, relative to the target or
+  absolute). In `-D redirect` mode an incoming file whose name is taken by a
+  different file is filed here under its `YYYY_MM_DD` folder, for manual
+  filing. Created only when first needed, never in a dry run.
+- Log line `NAME CONFLICT: <name> -> <path> (different content; not a
+  duplicate)` and move note `[NAME CONFLICT -> <path>]`.
+- Interactive prompt for name conflicts: skip / keep both / conflicts folder.
+- `test_conflicts.py`: 29 tests pinning the rules above.
+
+### Changed
+- **`-D overwrite` no longer overwrites anything.** Identical content needs no
+  replacing and different content is a different file, so the incoming file
+  is stored under a `_duplicate` name. As a last line of defence, no file
+  operation will write over an existing destination.
+- **Promotion** of an incoming file to master now happens only in `rename`,
+  `redirect` and `interactive` modes, only among identical files, and never
+  when the destination is held by a different file.
+- `-D skip` with a name conflict always leaves the incoming file in the
+  source (previously it depended on which file was older).
+- With `-N`, a file occupying the destination is compared by content rather
+  than assumed to be a duplicate.
+- Log wording: the old `DUPLICATE CONFLICT: ... (reason: filename exists)`
+  line is replaced by the `NAME CONFLICT` line, or by `(reason: filename AND
+  content match)` when the content is identical. Scripts that parse
+  `events.log` may need a new category for `NAME CONFLICT`.
+- Two tests in `test_v210.py` that asserted the old demotion of a
+  different-content file were rewritten.
+
+### Upgrade notes
+- If earlier versions ran with `-D redirect`, the redirect directory may
+  contain unique photos. Check its contents against the target before
+  deleting from it.
+- Scheduled `-D redirect` jobs: add `--conflict-dir` if name conflicts should
+  go somewhere other than `<target>/NameConflicts`.
+
+---
+
 ## [2.3.0] — 2026-10-26
 
 ### Added
