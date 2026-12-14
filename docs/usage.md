@@ -34,6 +34,10 @@ usage: op.py [-h] [-m | -c] [-j EXT] [-v] [-x {yes,no,fs}] [-d]
 | | `--similar-report FILE.csv` | List groups of same and similar photos and exit. |
 | | `--import-fingerprints FILE` | With `-O`: load fingerprints computed elsewhere. |
 | | `--workers N` | Decoding threads for `--image-match` [default: 4]. |
+| | `--removed-list FILE` | Refuse photos that were removed on purpose. See [removed-photos.md](removed-photos.md). |
+| | `--accept-removed` | With `--removed-list`: file them anyway, for this run. |
+| | `--audit-redirect DIR` | Check which files in DIR the target really holds, and exit. Moves nothing. |
+| | `--audit-report FILE.csv` | With `--audit-redirect`: write the result for every file. |
 | `-K WORD` | `--duplicate-keyword` | Keyword inserted into duplicate filenames [default: `duplicate`]. |
 | `-C DIR` | `--cache-dir`          | Where to put `.orgphoto_cache.db`. Default: target dir. Useful when target is on slow storage. |
 | `-B` | `--benchmark`          | Print hash cache build timing and hit rate to stdout. |

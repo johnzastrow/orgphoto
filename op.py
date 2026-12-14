@@ -74,9 +74,11 @@ See --help for all options.
 # Standard library imports
 import sys
 import datetime
+import errno
 import logging
 import shutil
 import argparse
+import csv
 from pathlib import Path
 import os
 import hashlib
@@ -217,8 +219,19 @@ logging.getLogger("exifread").setLevel(logging.CRITICAL)
 #          - digiKam's trash folder (.dtrash) is no longer counted as part of
 #            the collection.
 #          - New module image_match.py; new dependencies pillow and pi-heif.
-__version__ = "2.5.0"
-__release_date__ = "2026-12-13"
+# v2.6.0 - Refuse photos that were removed on purpose, and safer moves.
+#          - New --removed-list FILE: a photo on the list is not filed again
+#            while the photo kept in its place is in the target. In redirect
+#            mode it goes to the redirect directory; in all other modes it
+#            stays in the source. New --accept-removed files it anyway.
+#          - New --audit-redirect DIR: read-only check of which files in a
+#            duplicates folder are really in the target. --audit-report FILE.csv.
+#          - Files moved between drives, and all copies, are compared with the
+#            source (SHA-256) before the source is deleted. An interrupted copy
+#            never leaves a partial file under a photo's name.
+#          - New module removed_list.py.
+__version__ = "2.6.0"
+__release_date__ = "2026-12-14"
 myversion = f"v. {__version__} {__release_date__}"
 
 
@@ -600,6 +613,9 @@ class TargetHashCache:
             ):
                 continue
 
+            if file_path.name.startswith(_PARTIAL_PREFIX):
+                continue  # left by an interrupted copy; not a photo
+
             relative = file_path.relative_to(self.target_dir)
             if self._SKIP_DIRS.intersection(relative.parts[:-1]):
                 continue  # any old row for it is purged below as stale
@@ -805,6 +821,54 @@ class TargetHashCache:
             except Exception:
                 pass
             self.conn = None
+
+
+# Copies in progress. Never counted as part of the collection.
+_PARTIAL_PREFIX = ".orgphoto-partial-"
+
+
+def transfer_file(source: Path, dest: Path, action: str, source_hash=None, logger=None):
+    """
+    Move or copy one file to a destination that does not exist yet.
+
+    On one drive a move is a rename. Otherwise the file is copied under a
+    temporary name, read back and compared with the source by SHA-256, and only
+    then given its real name; a move deletes the source last. So a failure at
+    any point leaves the source complete.
+
+    Raises OSError, or ValueError if the copy differs from the source.
+    """
+    if action == "move" and os.stat(source).st_dev == os.stat(dest.parent).st_dev:
+        try:
+            os.rename(source, dest)
+            return
+        except OSError as e:
+            # Same drive by number but not for renaming (some network shares,
+            # bind mounts): copy instead. Anything else is a real failure.
+            if e.errno != errno.EXDEV and getattr(e, "winerror", None) != 17:
+                raise
+
+    partial = dest.with_name(_PARTIAL_PREFIX + dest.name)
+    try:
+        shutil.copy2(str(source), str(partial))
+        # The hash may have been taken a while ago. If the source changed since,
+        # this comparison fails and the file is left for the next run.
+        expected = source_hash or calculate_file_hash(source)
+        if not expected or calculate_file_hash(partial) != expected:
+            raise ValueError("the copy differs from the source")
+        if dest.exists():
+            raise FileExistsError(f"{dest} appeared while copying")
+        os.rename(partial, dest)
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
+    if action == "move":
+        try:
+            os.unlink(source)
+        except OSError as e:
+            # Filed and verified; the next run will find it is a duplicate
+            if logger:
+                logger.warning(f"Filed {dest} but could not delete {source}: {e}")
 
 
 def set_up_logging(destination_dir: Path, verbose: bool):
@@ -1354,12 +1418,16 @@ def resolve_destination(
     comment: str = "",
     space: int = 4,
     pixel_duplicates: list = (),
+    kept_instead: Path = None,
 ) -> Placement:
     """
     Decide where an incoming file goes. Makes no changes to files.
 
-    Three cases, in this order:
+    Four cases, in this order:
 
+    R. kept_instead is set - the photo was removed from the target on purpose
+       (--removed-list) and this is the one kept in its place. It is refused:
+       set aside in redirect mode, otherwise left in the source.
     B. content_duplicates is not empty - identical content (same SHA-256) is
        already in the target. Master selection runs among those files only.
        pixel_duplicates (same decoded picture, different bytes; only with
@@ -1478,6 +1546,19 @@ def resolve_destination(
             raise ValueError(f"Unexpected interactive choice: {choice!r}")
 
         raise ValueError(f"Unhandled duplicate mode: {duplicate_handling!r}")
+
+    # ---- Case R: removed on purpose --------------------------------------
+    if kept_instead:
+        # The other modes would file it back into the target, which is exactly
+        # what the list is there to prevent.
+        if duplicate_handling != "redirect":
+            return skip(f"removed on purpose, kept copy is {kept_instead}")
+        return Placement(
+            to_redirect(),
+            [],
+            f" [REFUSED - removed on purpose, kept copy is {kept_instead}]",
+            redirect_path,
+        )
 
     # ---- Case B: identical content already in the target -----------------
     if pixel_duplicates and not content_duplicates:
@@ -1600,6 +1681,8 @@ def handle_file_operation(
     fast_exif=False,
     conflict_path: Path = None,
     image_index=None,
+    removed=None,
+    accept_removed=False,
 ):
     """
     Place one incoming file, with duplicate and name-conflict handling.
@@ -1639,6 +1722,38 @@ def handle_file_operation(
         if picture:
             pixel_duplicates = image_index.same_pixels(picture)
 
+    # ---- Was it removed on purpose? --------------------------------------
+    kept_instead = None
+    accepted = False
+    if removed and not content_duplicates and not pixel_duplicates:
+        pixel_sha = picture.pixel_sha if picture and picture.status == "ok" else ""
+
+        def in_target(file_hash, pixels):
+            files = [
+                p for p in hash_cache.hash_to_files.get(file_hash, ()) if p.exists()
+            ]
+            if not files and pixels and image_index:
+                files = image_index.confirmed(pixels)
+            return files
+
+        listed, kept = removed.find_kept(source_hash, pixel_sha, in_target)
+        if listed and not kept:
+            logger.info(
+                f"  REMOVED EARLIER: {filename} was removed on purpose, but the photo "
+                "kept in its place is not in the target; filed normally"
+            )
+        elif listed and accept_removed:
+            accepted = True
+            logger.info(
+                f"  REMOVED EARLIER: {filename} was removed on purpose in favour of "
+                f"{kept}; filed because of --accept-removed"
+            )
+        elif listed:
+            kept_instead = kept
+            logger.info(
+                f"  REFUSED: {filename} was removed on purpose; kept copy is {kept}"
+            )
+
     # ---- Is the natural destination occupied, and by what? ---------------
     # Never trust the name: hash the occupant unless the cache already says
     # it is identical. This also covers -N, where there is no cache at all.
@@ -1665,7 +1780,7 @@ def handle_file_operation(
 
     # Look-alikes never change where a file goes; they are noted and recorded.
     similar = []
-    if picture and not content_duplicates and not pixel_duplicates:
+    if picture and not content_duplicates and not pixel_duplicates and not kept_instead:
         similar = image_index.find_similar(source_path, picture)
 
     # ---- Log what was found ----------------------------------------------
@@ -1686,7 +1801,7 @@ def handle_file_operation(
         logger.info(
             f"  SIMILAR: {filename} looks like {match.path} (difference {match.detail:.0f})"
         )
-    if name_conflict:
+    if name_conflict and not kept_instead:
         logger.info(
             f"  NAME CONFLICT: {filename} -> {dest_path} (different content; not a duplicate)"
         )
@@ -1709,6 +1824,7 @@ def handle_file_operation(
         comment=comment,
         space=space,
         pixel_duplicates=pixel_duplicates,
+        kept_instead=kept_instead,
     )
     if placement.dest is None:
         return 0
@@ -1719,6 +1835,8 @@ def handle_file_operation(
     if alike and not duplicate_action:
         more = f" and {len(alike) - 1} more" if len(alike) > 1 else ""
         duplicate_action = f" [SIMILAR to {alike[0].path.name}{more}]"
+    if accepted:
+        duplicate_action += " [ACCEPTED - was removed on purpose]"
     redirect_path = placement.redirect_path
 
     # ---- Act -------------------------------------------------------------
@@ -1750,7 +1868,7 @@ def handle_file_operation(
                 try:
                     # Move the demoted file
                     demoted_dest.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.move(str(demoted_file), str(demoted_dest))
+                    transfer_file(demoted_file, demoted_dest, "move", None, logger)
                     logger.info(f"    DEMOTED: {demoted_file.name} -> {demoted_dest}")
 
                     # Update hash cache - remove old location; keep the new
@@ -1787,10 +1905,7 @@ def handle_file_operation(
             # Ensure destination directory exists
             final_dest_path.parent.mkdir(parents=True, exist_ok=True)
 
-            if action == "move":
-                shutil.move(str(source_path), str(final_dest_path))
-            else:
-                shutil.copy2(str(source_path), str(final_dest_path))
+            transfer_file(source_path, final_dest_path, action, source_hash, logger)
 
             # Record the new file in the hash cache - but only if it landed in
             # the target tree. A file sent to a redirect or conflicts folder
@@ -1917,6 +2032,8 @@ def recursive_walk(
     fast_exif=False,
     conflict_dir=_DEFAULT_CONFLICT_DIR,
     image_index=None,
+    removed=None,
+    accept_removed=False,
 ):
     """
     Recursively walk through directories and process matching files.
@@ -1994,6 +2111,8 @@ def recursive_walk(
                     fast_exif=fast_exif,
                     conflict_path=conflict_path,
                     image_index=image_index,
+                    removed=removed,
+                    accept_removed=accept_removed,
                 )
 
                 # Report progress periodically to log
@@ -2023,6 +2142,8 @@ def moveFile(
     fast_exif=False,
     conflict_path=None,
     image_index=None,
+    removed=None,
+    accept_removed=False,
 ):
     """
     Move or copy a file to the destination directory, organizing by date.
@@ -2130,6 +2251,8 @@ def moveFile(
                 fast_exif=fast_exif,
                 conflict_path=conflict_path,
                 image_index=image_index,
+                removed=removed,
+                accept_removed=accept_removed,
             )
         elif exif_only == "fs" and comment.isspace():
             # Skip files with EXIF when exifOnly is "fs" (only process files without EXIF)
@@ -2390,6 +2513,37 @@ IMPORTANT NOTES:
     )
 
     parser.add_argument(
+        "--removed-list",
+        default=None,
+        metavar="FILE",
+        help="Refuse photos that were removed from the target on purpose. FILE is the list a clean-up tool writes. A listed photo is set aside in the redirect directory with '-D redirect' and left in the source in every other mode, but only while the photo kept in its place is in the target. Use with --image-match to also recognise it after its metadata changed. Cannot be used with -N.",
+        dest="removed_list",
+    )
+
+    parser.add_argument(
+        "--accept-removed",
+        action="store_true",
+        help="With --removed-list: file listed photos anyway, for this run, and note each one in the log.",
+        dest="accept_removed",
+    )
+
+    parser.add_argument(
+        "--audit-redirect",
+        default=None,
+        metavar="DIR",
+        help="Check which files in DIR (for example the redirect directory) are really in the target, and exit. Pass the target directory as the single positional argument. Photos are not moved or changed. Use with --image-match to also recognise the same picture with different metadata.",
+        dest="audit_redirect",
+    )
+
+    parser.add_argument(
+        "--audit-report",
+        default=None,
+        metavar="FILE.csv",
+        help="With --audit-redirect: write the result for every file to a CSV file.",
+        dest="audit_report",
+    )
+
+    parser.add_argument(
         "--examples",
         action="store_true",
         help="Display comprehensive usage examples covering all major features and exit. Shows real-world scenarios for basic operations, duplicate handling modes, performance optimization, and advanced combinations. Useful quick reference for command construction.",
@@ -2415,6 +2569,26 @@ IMPORTANT NOTES:
     ):
         # Guards against naming a photo or the cache database by mistake
         parser.error("--similar-report needs a file name ending in .csv")
+    if parsed_args.removed_list and parsed_args.no_comprehensive_check:
+        parser.error("--removed-list needs the hash cache and cannot be used with -N")
+    if parsed_args.accept_removed and not parsed_args.removed_list:
+        parser.error("--accept-removed needs --removed-list")
+    if parsed_args.audit_redirect and (
+        parsed_args.move
+        or parsed_args.copy
+        or parsed_args.cache_only
+        or parsed_args.similar_report
+        or parsed_args.no_comprehensive_check
+    ):
+        parser.error(
+            "--audit-redirect cannot be combined with -m, -c, -O, -N or --similar-report"
+        )
+    if parsed_args.audit_report and not parsed_args.audit_redirect:
+        parser.error("--audit-report needs --audit-redirect")
+    if parsed_args.audit_report and not parsed_args.audit_report.lower().endswith(
+        ".csv"
+    ):
+        parser.error("--audit-report needs a file name ending in .csv")
     return parsed_args
 
 
@@ -2459,6 +2633,112 @@ def _run_similar_report(parsed_args):
         print(f"error: {e}", file=sys.stderr)
         sys.exit(1)
     print(f"{result['groups']} groups, {result['files']} files written to {out_path}")
+
+
+def _audit_file(path: Path, audit_dir: Path, hash_cache, image_index, logger):
+    """
+    Compare one set-aside file with the target.
+
+    Returns (result, match): "identical", "same picture", "looks alike",
+    "unique" or "unreadable", and the matching file if there is one. Only the
+    first two mean that the target holds this photo.
+    """
+
+    def elsewhere(files):
+        # The audited folder may be inside the target and match itself
+        return [p for p in files if p.exists() and not _is_within(p, audit_dir)]
+
+    file_hash = calculate_file_hash(path)
+    if not file_hash:
+        return "unreadable", None
+    # The index may be a moment old, so read the matching file as well
+    for match in elsewhere(hash_cache.hash_to_files.get(file_hash, ())):
+        if calculate_file_hash(match) == file_hash:
+            return "identical", match
+    picture = image_index.examine(path) if image_index else None
+    if picture:
+        same = elsewhere(image_index.same_pixels(picture))
+        if same:
+            return "same picture", same[0]
+        similar = image_index.look_alikes(image_index.find_similar(path, picture))
+        similar = [s.path for s in similar if not _is_within(s.path, audit_dir)]
+        if similar:
+            return "looks alike", similar[0]
+    return "unique", None
+
+
+def _run_audit(parsed_args):
+    """--audit-redirect: report which set-aside files the target really holds."""
+    target_str = parsed_args.destination_dir or parsed_args.source_dir
+    if not target_str:
+        print("error: --audit-redirect requires a target directory", file=sys.stderr)
+        sys.exit(2)
+    target_dir = Path(target_str).expanduser().resolve()
+    audit_dir = Path(parsed_args.audit_redirect).expanduser().resolve()
+    for folder in (target_dir, audit_dir):
+        if not folder.is_dir():
+            print(f"error: directory does not exist: {folder}", file=sys.stderr)
+            sys.exit(1)
+    if _is_within(target_dir, audit_dir):
+        print("error: the audited folder contains the target", file=sys.stderr)
+        sys.exit(2)
+
+    logger = set_up_logging(target_dir, parsed_args.verbose)
+    logger.info("=" * 80)
+    logger.info(f"orgphoto - Audit of {audit_dir} against {target_dir}")
+    logger.info(f"Version: {__version__}")
+    cache_dir = None
+    if parsed_args.cache_dir is not None:
+        cache_dir = Path(parsed_args.cache_dir).expanduser().resolve()
+        cache_dir.mkdir(parents=True, exist_ok=True)
+    hash_cache = TargetHashCache(target_dir, logger, cache_dir=cache_dir)
+    image_index = _open_image_index(parsed_args, hash_cache, logger)
+
+    files = sorted(p for p in audit_dir.rglob("*") if p.is_file())
+    rows = []
+    for n, path in enumerate(files, 1):
+        rows.append(
+            (path, *_audit_file(path, audit_dir, hash_cache, image_index, logger))
+        )
+        print(f"\r\033[K  {n} of {len(files)} checked", end="", flush=True)
+    if image_index:
+        image_index.close()
+    hash_cache.close()
+
+    meaning = {
+        "identical": "the target holds the same file",
+        "same picture": "the target holds the same picture, other metadata",
+        "looks alike": "NOT in the target; something similar is",
+        "unique": "NOT in the target",
+        "unreadable": "could not be read",
+    }
+    print(f"\n\n{len(files)} files in {audit_dir}")
+    for result, text in meaning.items():
+        count = sum(r[1] == result for r in rows)
+        print(f"  {count:6}  {result:13} {text}")
+        logger.info(f"Audit: {count} {result}")
+    for path, result, match in rows:
+        logger.info(f"  AUDIT {result}: {path}" + (f" = {match}" if match else ""))
+    if parsed_args.image_match == "off":
+        print("  Without --image-match, a photo tagged later counts as unique.")
+    failed = False
+    if parsed_args.audit_report:
+        out_path = Path(parsed_args.audit_report).expanduser()
+        try:
+            with open(out_path, "w", encoding="utf-8-sig", newline="") as f:
+                writer = csv.writer(f)
+                writer.writerow(["result", "file", "bytes", "match_in_target"])
+                for path, result, match in rows:
+                    size = path.stat().st_size if path.exists() else ""
+                    writer.writerow([result, path, size, match or ""])
+            print(f"Full list: {out_path}")
+        except OSError as e:
+            print(f"error: cannot write {out_path}: {e}", file=sys.stderr)
+            failed = True
+    logger.info("=" * 80)
+    logging.shutdown()
+    if failed:
+        sys.exit(1)
 
 
 def _run_cache_only(parsed_args):
@@ -2600,6 +2880,9 @@ def main(args=None):
     if parsed_args.cache_only:
         _run_cache_only(parsed_args)
         return
+    if parsed_args.audit_redirect:
+        _run_audit(parsed_args)
+        return
 
     # Normal mode requires both positionals.
     if parsed_args.source_dir is None or parsed_args.destination_dir is None:
@@ -2651,6 +2934,19 @@ def main(args=None):
     source_dir = Path(parsed_args.source_dir).expanduser().resolve()
     destination_dir = Path(parsed_args.destination_dir).expanduser().resolve()
 
+    # Read the list first: if it was asked for but cannot be used, nothing may be
+    # filed, or removed photos would quietly come back.
+    removed = None
+    if parsed_args.removed_list:
+        from removed_list import RemovedList
+
+        list_path = Path(parsed_args.removed_list).expanduser()
+        try:
+            removed = RemovedList(list_path)
+        except (ValueError, OSError) as e:
+            print(f"error: cannot use {list_path}: {e}", file=sys.stderr)
+            sys.exit(1)
+
     # Set up logging to a file in the destination directory
     logger = set_up_logging(destination_dir, parsed_args.verbose)
 
@@ -2662,6 +2958,9 @@ def main(args=None):
     logger.info(f"Session Started: {start_time}")
     logger.info("=" * 80)
     logger.debug("Command-line options: %s", vars(parsed_args))
+
+    if removed:
+        logger.info(f"List of removed photos: {removed.count} entries")
 
     # Validate source and destination directories
     validate_args(source_dir, destination_dir, logger)
@@ -2730,6 +3029,8 @@ def main(args=None):
         fast_exif=fast_exif,
         conflict_dir=parsed_args.conflict_dir,
         image_index=image_index,
+        removed=removed,
+        accept_removed=parsed_args.accept_removed,
     )
     if image_index:
         image_index.close()

@@ -10,6 +10,7 @@ orgphoto (op) is a Python command-line tool that organizes photos and videos by 
 
 - **Main executable**: `op.py` - The primary CLI application.
 - **Image matching**: `image_match.py` - fingerprints, index tables, similar pairs/groups, report (v2.5.0). Imported only when one of its options is used.
+- **Removed photos**: `removed_list.py` - reads the list for `--removed-list` (v2.6.0). Imported only when used.
 - **Dependencies**: `hachoir` (file-format-agnostic metadata), `exifread` (fast EXIF for images/RAW), `pillow` and `pi-heif` (decoding for `--image-match`; `pi-heif` is the decode-only build), `pathlib` (file operations).
 - **Build system**: `uv` for dependency management. PyInstaller produces the Windows `.exe`; the canonical build runs via `.github/workflows/build.yml` on every push, and tagged pushes auto-publish a GitHub Release.
 
@@ -35,6 +36,7 @@ uv run op.py -O -B target/                                      # Refresh hash c
 uv run op.py -m -D redirect --image-match similar source/ target/  # Compare pictures, not only bytes
 uv run op.py -O --image-match similar target/                   # Build the image index
 uv run op.py --similar-report groups.csv target/                # List groups of similar photos
+uv run op.py --audit-redirect Dupes/ --image-match pixels target/  # Is everything in Dupes/ really in target/?
 ```
 
 ### Scheduling cache refresh (v2.2.0+)
@@ -100,6 +102,7 @@ The application processes images and videos with these key features:
   - `redirect` - Move content duplicates to the redirect directory (`-R`); send name conflicts to the conflicts directory (`--conflict-dir`)
 - **Name conflict is not a duplicate (v2.4.0)**: content identity is decided by SHA-256 and, with `--image-match`, by equality of decoded pixels; never by name. A file whose `YYYY_MM_DD/<name>` is taken by a *different* file never causes the existing file to be moved, renamed or replaced. Keep this invariant: `resolve_destination()` decides, `handle_file_operation()` acts, and `test_conflicts.py` pins the rules
 - **Image matching (v2.5.0)**: rules to keep, pinned by `test_image_match.py`: only exact pixel equality acts automatically; the existing copy always stays; look-alikes are filed normally and only recorded; anything uncertain falls back to bytes; pairs are keyed by pixel hash, not path. Do NOT change `TargetHashCache._SCHEMA_VERSION` to add tables (it drops all file hashes). If a decoder upgrade breaks `test_golden_fingerprints`, bump `image_match.FP_VERSION`
+- **Refusal and transfers (v2.6.0)**: rules to keep, pinned by `test_v260.py`: a listed photo is refused only while the photo kept in its place is proven to be in the target; an unusable list stops the run; every move or copy goes through `transfer_file()`, which verifies a copy before deleting the source
 - **Performance control**: Use `-N` or `--no-comprehensive-check` to disable comprehensive checking for large target directories
 - **Hash caching**: Builds and maintains a persistent SQLite hash database of target files for efficient duplicate detection; only rehashes new or modified files on subsequent runs
 - **Extensible formats**: Supports all file types recognized by hachoir library
@@ -141,7 +144,8 @@ uv run op.py -m -D interactive -j jpg source/ target/  # User can choose redirec
 - `op.py` - Main application (CLI parsing, file processing, EXIF extraction, cache)
 - `op.spec` - PyInstaller specification file for the Windows build
 - `image_match.py` - Image fingerprints, index, pairs, groups and report
-- `test_op.py`, `test_v210.py`, `test_conflicts.py`, `test_image_match.py` - pytest test suites
+- `removed_list.py` - List of photos removed on purpose
+- `test_op.py`, `test_v210.py`, `test_conflicts.py`, `test_image_match.py`, `test_v260.py` - pytest test suites
 - `.github/workflows/build.yml` - CI: tests on Linux + Windows, builds .exe, attaches to GitHub Release on tag push
 - `docs/` - Topic deep-dives (usage, performance, duplicate handling, etc.)
 - `testing/` - Sample photo fixtures for manual / exploratory testing; `testing/image_match/` holds generated reference images with fixed expected fingerprints
@@ -159,9 +163,13 @@ uv run op.py -m -D interactive -j jpg source/ target/  # User can choose redirec
    - MINOR: New features, significant enhancements (like new default behavior)
    - PATCH: Bug fixes, minor improvements, documentation updates
 
-**Current version: 2.5.0** (as of 2026-12-13)
+**Current version: 2.6.0** (as of 2026-12-14)
 
 **Recent version history:**
+- v2.6.0: `--removed-list` refuses photos removed on purpose while the photo
+  kept in their place is in the target; `--accept-removed` files them anyway.
+  `--audit-redirect` checks a duplicates folder against the target. Copies and
+  moves between drives are verified before the source is deleted.
 - v2.5.0: Image matching. `--image-match pixels` handles a file whose decoded
   picture equals one in the target as a duplicate (typical case: the untagged
   original of a photo tagged later); `similar` also records look-alike pairs
