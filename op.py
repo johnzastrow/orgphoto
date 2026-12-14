@@ -11,62 +11,104 @@ and copies or moves them into subfolders in a destination directory, organized b
 
 FEATURES:
 ---------
-- Supports any file extension recognized by hachoir (processes all file types by default).
-- Recursively processes all subfolders in the source directory.
-- Uses EXIF metadata for creation date if available; otherwise, uses the file system's modification date.
-- Can skip, only process, or fallback to file system date for files without EXIF metadata (configurable).
-- Optionally moves files instead of copying.
-- Dry run mode: simulate actions without making changes.
-- Progress reporting and detailed logging to a file in the destination directory.
-- Robust error handling for file operations, directory creation, and metadata extraction.
-- Command-line interface with flexible options using argparse.
-- Uses pathlib for modern, robust path handling.
+- Processes all file types by default, or only the extensions you name.
+- Uses the EXIF or video recording date; can fall back to the file system date.
+- Copies or moves. A file moved to another drive, and every copy, is compared with
+  its source before the source is deleted.
+- Never overwrites an existing file. A file that only shares a name with another is
+  not treated as a duplicate.
+- Finds duplicates by content anywhere in the destination (SHA-256), and optionally by
+  the picture itself, so a photo that was tagged later is still recognised.
+- Records look-alike photos (resized, re-compressed, burst shots) and reports them.
+- Refuses photos that were removed from the collection on purpose.
+- Checks whether the files in a duplicates folder are really in the collection.
+- Keeps a hash cache in the destination, so later runs only read new files.
+- Dry run mode, progress display and a detailed log (events.log).
 
 USAGE EXAMPLES:
 ---------------
-1. Process ALL file types (default behavior - no extension filtering):
-    python op.py -c Z:\\photosync target/
+With the Windows program, type "op" in place of "python op.py".
 
-2. Move JPG files from source to destination, organizing by EXIF date, skipping files without EXIF:
-    python op.py -m -j jpg Z:\\photosync target/
+BASICS
+1. Copy all file types into date folders:
+    python op.py -c Z:\photosync target/
 
-3. Copy various file types, using file system date if EXIF is missing:
-    python op.py -c -j gif,png,jpg,mov,mp4 -x no Z:\\photosync target/
+2. Move JPG files, skipping files without an EXIF date:
+    python op.py -m -j jpg Z:\photosync target/
 
-4. Dry run: Simulate moving files without making changes:
-    python op.py -m -d -j jpg Z:\\photosync target/
+3. Copy several types, using the file system date if there is no EXIF date:
+    python op.py -c -x no -j gif,png,jpg,mov,mp4 Z:\photosync target/
 
-5. Only process files that do not have EXIF data (using file system date):
-    python op.py -c -x fs -j jpg Z:\\photosync target/
+4. Only files that have no EXIF date:
+    python op.py -c -x fs -j jpg Z:\photosync target/
 
-6. Move PNG and JPEG files, verbose logging enabled:
-    python op.py -m -v -j png,jpeg Z:\\photosync target/
+5. Preview a move without changing any photo:
+    python op.py -m -d -j jpg Z:\photosync target/
 
-7. Copy files with content-based duplicate detection (skip identical, rename different):
-    python op.py -c -D content -j jpg Z:\\photosync target/
+6. Verbose log:
+    python op.py -m -v -j png,jpeg Z:\photosync target/
 
-8. Move files with interactive duplicate handling:
-    python op.py -m -D interactive -j jpg Z:\\photosync target/
+DUPLICATES AND NAME CONFLICTS
+7. Skip identical files, keep different files that share a name:
+    python op.py -c -D content Z:\photosync target/
 
-9. Copy files always renaming duplicates:
-    python op.py -c -D rename -j jpg Z:\\photosync target/
+8. Decide each case yourself:
+    python op.py -m -D interactive Z:\photosync target/
 
-10. Redirect duplicates to separate directory:
-    python op.py -c -D redirect -j jpg Z:\\photosync target/
+9. Keep every incoming file, duplicates under a new name (photo_copy.jpg):
+    python op.py -c -D rename -K copy Z:\photosync target/
 
-11. Redirect duplicates with custom directory and keyword:
-    python op.py -c -D redirect -R MyDuplicates -K copy -j jpg Z:\\photosync target/
+10. Set duplicates aside in target/Duplicates and name conflicts in
+    target/NameConflicts:
+    python op.py -m -D redirect Z:\photosync target/
 
-12. Disable comprehensive SHA256 checking for better performance:
-    python op.py -c -N -j jpg Z:\\photosync target/
+11. The same, with both folders outside the collection (recommended):
+    python op.py -m -D redirect -R C:\Dupes --conflict-dir C:\NameConflicts Z:\photosync target/
 
-13. Copy with comprehensive duplicate detection (checks against ALL target files):
-    python op.py -c -D content -j jpg Z:\\photosync target/
+SAME PICTURE, DIFFERENT FILE
+12. Also recognise a photo whose tags or captions were changed after it was filed:
+    python op.py -m -D redirect -R C:\Dupes --image-match pixels Z:\photosync target/
 
-14. Process all file types with dry run (no extension filtering):
-    python op.py -d -x no Z:\\photosync target/
+13. Also record look-alikes (they are still filed normally):
+    python op.py -m -D redirect -R C:\Dupes --image-match similar Z:\photosync target/
 
-15. If neither -m nor -c is specified, the script will prompt to run in dryrun mode simulating moving files.
+14. List the recorded groups of same and similar photos in a spreadsheet file:
+    python op.py --similar-report groups.csv target/
+
+PHOTOS REMOVED ON PURPOSE
+15. Refuse photos that a clean-up tool removed and put on its list:
+    python op.py -m -D redirect -R C:\Dupes --image-match similar --removed-list removed.db Z:\photosync target/
+
+16. File them anyway, this time:
+    python op.py -m -D redirect -R C:\Dupes --image-match similar --removed-list removed.db --accept-removed Z:\photosync target/
+
+CHECKING A DUPLICATES FOLDER
+17. Before deleting anything from it: which files are really in the collection?
+    python op.py --audit-redirect C:\Dupes --image-match similar --audit-report audit.csv target/
+
+18. Quick check, identical files only:
+    python op.py --audit-redirect C:\Dupes target/
+
+LARGE COLLECTIONS
+19. Refresh the hash cache and exit (for a scheduled job):
+    python op.py -O -B target/
+
+20. Build the image index ahead of the next import, with 8 threads:
+    python op.py -O --image-match similar --workers 8 target/
+
+21. Load image fingerprints that another machine computed:
+    python op.py -O --import-fingerprints seed.db target/
+
+22. Keep the cache on a faster drive (use the same -C in every run):
+    python op.py -c -C D:\cache Z:\photosync target/
+
+23. Fastest: compare only files that share a name (misses other duplicates):
+    python op.py -c -N Z:\photosync target/
+
+24. Read all dates with hachoir, if a date looks wrong:
+    python op.py -c --no-fast-exif Z:\photosync target/
+
+Without -m or -c, the script offers a dry run that simulates moving files.
 
 See --help for all options.
 """
@@ -2327,22 +2369,52 @@ def parse_arguments(args=None):
         prog="op.py",
         description="Organize files by date with comprehensive duplicate detection. Scans source directory recursively, extracts creation dates from EXIF metadata or filesystem, and organizes files into date-based subdirectories (YYYY_MM_DD). Supports all file types recognized by hachoir library with advanced duplicate handling strategies.",
         epilog="""
-IMPORTANT NOTES:
-• If neither --move nor --copy is specified, script prompts for dry-run mode
-• All operations are logged to 'events.log' in destination directory
-• Use --examples to see comprehensive usage scenarios
-• Default behavior processes ALL file types (not just images)
-• Comprehensive SHA-256 duplicate checking enabled by default for accuracy
-• Use -d/--dryrun to preview operations before making changes""",
+WAYS TO RUN:
+  op.py -m|-c [options] SOURCE_DIR DEST_DIR     file photos
+  op.py -O [options] TARGET                     refresh the cache and exit
+  op.py --similar-report FILE.csv TARGET        list same and similar photos
+  op.py --audit-redirect DIR [options] TARGET   check a duplicates folder
+
+GOOD TO KNOW:
+  - Nothing is ever overwritten, and only -m removes files from the source.
+  - If neither -m nor -c is given, the script offers a dry run.
+  - All file types are processed unless -j is given, but files without an EXIF
+    date are skipped unless -x no is given.
+  - Everything is logged to events.log in the destination directory.
+
+NOTES IN THE LOG:
+  [REDIRECTED - ...]      a duplicate was set aside in the redirect directory
+  [NAME CONFLICT -> ...]  name taken by a different file; set aside
+  [SIMILAR to ...]        filed normally; looks like another photo
+  [REFUSED - ...]         removed on purpose earlier; set aside
+  [ACCEPTED - ...]        removed on purpose earlier; filed, --accept-removed
+  AUDIT ...               result of --audit-redirect for one file
+
+EXIT CODES:
+  0  finished. Files that could not be filed stay in the source; the log has
+     an ERROR line for each
+  1  stopped: a directory, list or report file could not be used
+  2  wrong options
+
+Use --examples for worked examples.
+Documentation: https://github.com/johnzastrow/orgphoto""",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
+
+    # Groups only change how --help is laid out
+    filing = parser.add_argument_group("filing")
+    dupes = parser.add_argument_group("duplicates and name conflicts")
+    images = parser.add_argument_group("same or similar pictures")
+    removed = parser.add_argument_group("photos removed on purpose")
+    audit = parser.add_argument_group("checking a duplicates folder")
+    cache = parser.add_argument_group("hash cache and speed")
 
     # Required positional arguments
     parser.add_argument(
         "source_dir",
         nargs="?",
         default=None,
-        help="Source directory containing files to organize. Will be scanned recursively for all subdirectories. Example: '/Users/photos/unsorted' or 'C:\\Photos\\Import'. Omit when using --cache-only.",
+        help="Source directory containing files to organize, including all its subdirectories. Example: '/Users/photos/unsorted' or 'C:\\Photos\\Import'. Omit with --cache-only, --similar-report and --audit-redirect.",
         metavar="SOURCE_DIR",
     )
 
@@ -2350,44 +2422,44 @@ IMPORTANT NOTES:
         "destination_dir",
         nargs="?",
         default=None,
-        help="Destination directory where organized files will be placed in date-based subdirectories (YYYY_MM_DD format). Directory will be created if it doesn't exist. Example: '/Users/photos/organized' or 'C:\\Photos\\Archive'. In --cache-only mode this is the target directory to cache.",
+        help="Destination directory where files are placed in date-based subdirectories (YYYY_MM_DD). Created if it does not exist. Example: '/Users/photos/organized' or 'C:\\Photos\\Archive'. With --cache-only, --similar-report and --audit-redirect this is the only directory given: the existing collection.",
         metavar="DEST_DIR",
     )
 
     # Create a mutually exclusive group for move/copy options
-    group = parser.add_mutually_exclusive_group()
+    group = filing.add_mutually_exclusive_group()
     group.add_argument(
         "-m",
         "--move",
         action="store_true",
-        help="Move files from source to destination (removes originals). Files are physically relocated, freeing up space in source directory. Use for permanent organization. Cannot be used with --copy.",
+        help="Move files from source to destination. On the same drive this is a rename. To another drive the file is copied, the copy is read back and compared with the source (SHA-256), and only then is the source deleted. Cannot be used with --copy.",
     )
 
     group.add_argument(
         "-c",
         "--copy",
         action="store_true",
-        help="Copy files from source to destination (preserves originals). Files remain in source directory and are duplicated to destination. Use for creating organized backup while keeping originals. Cannot be used with --move.",
+        help="Copy files from source to destination and keep the originals. Every copy is read back and compared with the source (SHA-256). Cannot be used with --move.",
     )
 
     # Other optional arguments
-    parser.add_argument(
+    filing.add_argument(
         "-j",
         "--extensions",
         default=None,
-        help="File extensions to process, comma-separated without dots. Examples: 'jpg,png,heic' for photos, 'mp4,mov,avi' for videos, 'jpg,png,mp4,mov' for mixed media. Supports all 33+ formats recognized by hachoir library including images (jpg, png, gif, heic, tiff), videos (mp4, mov, avi, flv), audio (mp3, wav, flac), and documents (pdf). If this option is omitted, ALL files in the source directory tree are processed regardless of extension — no filtering is applied [default: all types]",
+        help="File extensions to process, comma-separated without dots. Examples: 'jpg,png,heic' for photos, 'mp4,mov,avi' for videos, 'jpg,png,mp4,mov' for mixed media. Supports all 33+ formats recognized by hachoir library including images (jpg, png, gif, heic, tiff), videos (mp4, mov, avi, flv), audio (mp3, wav, flac), and documents (pdf). If this option is omitted, ALL files in the source directory tree are processed regardless of extension [default: all types]",
         metavar="EXT",
         dest="extense",
     )
 
-    parser.add_argument(
+    filing.add_argument(
         "-v",
         "--verbose",
         action="store_true",
         help="Enable verbose logging with detailed information about each file operation, duplicate detection results, hash calculations, and comprehensive processing statistics. Useful for troubleshooting and understanding exactly what the script is doing. Output is saved to events.log in destination directory.",
     )
 
-    parser.add_argument(
+    filing.add_argument(
         "-x",
         "--exifOnly",
         choices=["yes", "no", "fs"],
@@ -2395,14 +2467,14 @@ IMPORTANT NOTES:
         help="Control how files without EXIF metadata are handled: 'yes' (default) = skip files with no EXIF date, only process files with embedded metadata timestamps; 'no' = process ALL files, using EXIF date when available or filesystem modification date as fallback; 'fs' = only process files WITHOUT EXIF data using filesystem dates. Use 'no' for comprehensive processing including documents/videos, 'yes' for photos with reliable timestamps, 'fs' for files that may have been modified but lack metadata.",
     )
 
-    parser.add_argument(
+    filing.add_argument(
         "-d",
         "--dryrun",
         action="store_true",
-        help="Dry run mode: simulate all operations without actually moving or copying files. Shows exactly what would happen including file destinations, duplicate handling actions, and directory creation. All activities are logged with '[DRY RUN]' markers. Perfect for testing settings and previewing results before running actual operation. No files or directories are modified in source or destination.",
+        help="Dry run: go through all steps and log what would happen, marked '[DRY RUN]', without moving or copying any photo. The hash cache, events.log and missing directories are still created. Use it to preview a run with new settings.",
     )
 
-    parser.add_argument(
+    dupes.add_argument(
         "-D",
         "--duplicate-handling",
         default="skip",
@@ -2412,7 +2484,7 @@ IMPORTANT NOTES:
         dest="duplicate_handling",
     )
 
-    parser.add_argument(
+    cache.add_argument(
         "-N",
         "--no-comprehensive-check",
         action="store_true",
@@ -2420,15 +2492,15 @@ IMPORTANT NOTES:
         dest="no_comprehensive_check",
     )
 
-    parser.add_argument(
+    dupes.add_argument(
         "-R",
         "--redirect-dir",
         default="Duplicates",
-        help="Directory name for duplicate files when using '-D redirect' mode. Can be relative (created under destination) or absolute path. Examples: 'MyDuplicates', 'Archive/Duplicates', '/backup/duplicates'. Duplicates maintain date organization within this directory. Only used with '--duplicate-handling redirect' [default: Duplicates]",
+        help="Directory for duplicates with '-D redirect', and for photos refused by --removed-list. Relative (created under the destination) or absolute. Files are placed directly in it, without date folders; a taken name gets the -K keyword. A directory outside the destination is recommended, because files under the destination count as part of the collection. Examples: 'MyDuplicates', '/backup/duplicates' [default: Duplicates]",
         dest="redirect_dir",
     )
 
-    parser.add_argument(
+    dupes.add_argument(
         "--conflict-dir",
         default=_DEFAULT_CONFLICT_DIR,
         help="Directory for NAME CONFLICTS in '-D redirect' mode: an incoming file whose name and date folder are already taken by a DIFFERENT file (different content). Such a file is not a duplicate, so it is never sent to the redirect directory and the existing file is never touched; it is filed here under its YYYY_MM_DD folder for you to place by hand. Can be relative (created under destination) or an absolute path. Created only when first needed [default: NameConflicts]",
@@ -2436,7 +2508,7 @@ IMPORTANT NOTES:
         metavar="DIR",
     )
 
-    parser.add_argument(
+    dupes.add_argument(
         "-K",
         "--duplicate-keyword",
         default="duplicate",
@@ -2444,16 +2516,16 @@ IMPORTANT NOTES:
         dest="duplicate_keyword",
     )
 
-    parser.add_argument(
+    cache.add_argument(
         "-C",
         "--cache-dir",
         default=None,
-        help="Directory to store the hash cache database (.orgphoto_cache.db). Defaults to the target directory. Use this to place the cache on a faster drive (e.g. SSD) when photos are on a slower drive (HDD). Example: -C /fast_ssd/cache",
+        help="Directory to store the cache database (.orgphoto_cache.db): file hashes, image fingerprints and similar pairs. Defaults to the target directory. Use this to place the cache on a faster drive (e.g. SSD) when photos are on a slower drive (HDD). Give the same directory in every run, also with --similar-report and --audit-redirect. Example: -C /fast_ssd/cache",
         dest="cache_dir",
         metavar="DIR",
     )
 
-    parser.add_argument(
+    filing.add_argument(
         "--no-fast-exif",
         action="store_true",
         help="Disable fast EXIF extraction via exifread and use hachoir for all files. "
@@ -2464,7 +2536,7 @@ IMPORTANT NOTES:
         dest="no_fast_exif",
     )
 
-    parser.add_argument(
+    cache.add_argument(
         "-B",
         "--benchmark",
         action="store_true",
@@ -2472,23 +2544,23 @@ IMPORTANT NOTES:
         dest="benchmark",
     )
 
-    parser.add_argument(
+    cache.add_argument(
         "-O",
         "--cache-only",
         action="store_true",
-        help="Build or refresh the SQLite hash cache (.orgphoto_cache.db) for a target directory and exit, without copying or moving any files. Intended to be scheduled (cron / Task Scheduler) so that subsequent copy/move jobs find the cache already warm. Pass the target directory as the single positional argument; SOURCE_DIR is not used. Honors -C/--cache-dir, -B/--benchmark, -v/--verbose. Incompatible with -m/-c/-d/-N.",
+        help="Build or refresh the hash cache (.orgphoto_cache.db) for a target directory and exit, without copying or moving any files. Intended to be scheduled (cron / Task Scheduler) so that later copy/move jobs find the cache already warm. With --image-match it also builds the image index. Pass the target directory as the single positional argument. Honors -C, -B, -v, --image-match, --workers and --import-fingerprints. Incompatible with -m/-c/-d/-N.",
         dest="cache_only",
     )
 
-    parser.add_argument(
+    images.add_argument(
         "--image-match",
         default="off",
         choices=("off", "pixels", "similar"),
-        help="Compare what is in the image, not only the file bytes. 'off' (default) = bytes only; 'pixels' = an incoming image whose decoded picture is identical to one in the target (for example the untagged original of a photo that was tagged later) is handled as a duplicate by the -D mode, and the copy in the target always stays; 'similar' = also record look-alikes (resized, re-compressed, converted, burst shots) as pairs and groups in the cache database. Look-alikes are always filed normally. The first run reads every image in the target, which can take hours. Cannot be used with -N. RAW and video files are compared by bytes only.",
+        help="Compare what is in the image, not only the file bytes. 'off' (default) = bytes only; 'pixels' = an incoming image whose decoded picture is identical to one in the target (for example the untagged original of a photo that was tagged later) is handled as a duplicate by the -D mode, and the copy in the target always stays; 'similar' = also record look-alikes (resized, re-compressed, converted, burst shots) as pairs and groups in the cache database. Look-alikes are always filed normally. The first run reads every image in the target, which can take hours; -O can do this ahead of time. Also used by --removed-list and --audit-redirect. Cannot be used with -N. RAW and video files are compared by bytes only.",
         dest="image_match",
     )
 
-    parser.add_argument(
+    images.add_argument(
         "--workers",
         type=_worker_count,
         default=4,
@@ -2496,7 +2568,7 @@ IMPORTANT NOTES:
         help="Number of threads that decode images for --image-match, 1-64 [default: 4]",
     )
 
-    parser.add_argument(
+    images.add_argument(
         "--import-fingerprints",
         default=None,
         metavar="FILE",
@@ -2504,49 +2576,49 @@ IMPORTANT NOTES:
         dest="import_fingerprints",
     )
 
-    parser.add_argument(
+    images.add_argument(
         "--similar-report",
         default=None,
         metavar="FILE.csv",
-        help="Write all groups of same and similar photos recorded in the cache database to a CSV file and exit. Pass the target directory as the single positional argument. Photos are not read or changed. Needs an earlier run with --image-match similar.",
+        help="Write all groups of same and similar photos recorded in the cache database to a CSV file and exit. Pass the target directory as the single positional argument. Photos are not read or changed. Needs an earlier run with --image-match similar; add -C if that run used it.",
         dest="similar_report",
     )
 
-    parser.add_argument(
+    removed.add_argument(
         "--removed-list",
         default=None,
         metavar="FILE",
-        help="Refuse photos that were removed from the target on purpose. FILE is the list a clean-up tool writes. A listed photo is set aside in the redirect directory with '-D redirect' and left in the source in every other mode, but only while the photo kept in its place is in the target. Use with --image-match to also recognise it after its metadata changed. Cannot be used with -N.",
+        help="Refuse photos that were removed from the target on purpose and arrive again, for example from a phone. FILE is the list written by a clean-up tool (an SQLite file; format in docs/removed-photos.md). A listed photo goes to the redirect directory with '-D redirect' and stays in the source in every other mode. It is refused only while the photo kept in its place is in the target; otherwise it is filed normally. If the list is missing or damaged, the run stops before anything is filed. Add --image-match to also recognise the photo after its metadata changed. Cannot be used with -N.",
         dest="removed_list",
     )
 
-    parser.add_argument(
+    removed.add_argument(
         "--accept-removed",
         action="store_true",
-        help="With --removed-list: file listed photos anyway, for this run, and note each one in the log.",
+        help="With --removed-list: file listed photos anyway, for this run only. Each one is marked '[ACCEPTED - was removed on purpose]' in the log.",
         dest="accept_removed",
     )
 
-    parser.add_argument(
+    audit.add_argument(
         "--audit-redirect",
         default=None,
         metavar="DIR",
-        help="Check which files in DIR (for example the redirect directory) are really in the target, and exit. Pass the target directory as the single positional argument. Photos are not moved or changed. Use with --image-match to also recognise the same picture with different metadata.",
+        help="Check which files in DIR, for example the redirect directory, are really in the target, and exit. A relative DIR is taken from the current directory, not from the target. Pass the target directory as the single positional argument. Results: 'identical' = the same file is in the target; 'same picture' = the same picture with other metadata, so check tags before deleting; 'looks alike' = NOT in the target, but something similar is; 'unique' = NOT in the target; 'unreadable' = could not be checked. 'same picture' needs --image-match pixels or similar, and 'looks alike' needs similar. No photo is moved or changed. Cannot be used with -m, -c, -O, -N or --similar-report.",
         dest="audit_redirect",
     )
 
-    parser.add_argument(
+    audit.add_argument(
         "--audit-report",
         default=None,
         metavar="FILE.csv",
-        help="With --audit-redirect: write the result for every file to a CSV file.",
+        help="With --audit-redirect: also write the result, size and matching file for every file checked to a CSV file. An existing file of that name is replaced.",
         dest="audit_report",
     )
 
     parser.add_argument(
         "--examples",
         action="store_true",
-        help="Display comprehensive usage examples covering all major features and exit. Shows real-world scenarios for basic operations, duplicate handling modes, performance optimization, and advanced combinations. Useful quick reference for command construction.",
+        help="Show worked examples for every feature and exit.",
     )
 
     parser.add_argument(
@@ -2887,7 +2959,8 @@ def main(args=None):
     # Normal mode requires both positionals.
     if parsed_args.source_dir is None or parsed_args.destination_dir is None:
         print(
-            "error: SOURCE_DIR and DEST_DIR are required (omit only with --cache-only)",
+            "error: SOURCE_DIR and DEST_DIR are required (only --cache-only, "
+            "--similar-report and --audit-redirect take a single directory)",
             file=sys.stderr,
         )
         sys.exit(2)

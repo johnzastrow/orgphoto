@@ -220,7 +220,7 @@ Cache DB lives on the SSD; photos stay on the HDD. The refresh job still has to 
 
 `-O` is **incompatible** with `-m`/`-c`/`-d`/`-N` — they all imply doing copy work, which `-O` explicitly skips.
 
-`-O` honors `-C`, `-B`, `-v` exactly like a normal run.
+`-O` honors `-C`, `-B`, `-v`, `--image-match` and `--workers` exactly like a normal run, and is the only mode that accepts `--import-fingerprints`.
 
 If you pass both `SOURCE_DIR` and `DEST_DIR` to `-O`, `DEST_DIR` wins as the target and `SOURCE_DIR` is ignored with a stderr warning. This lets a cron entry reuse the same positional layout as a copy job.
 

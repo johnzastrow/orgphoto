@@ -34,6 +34,10 @@ For Windows users: grab the prebuilt `op.exe` from the [latest GitHub Release](h
 
 ## ✨ Highlights
 
+- **Same picture, different file** (v2.5.0+) — `--image-match` recognises a photo that was tagged or captioned after it was filed, and records look-alikes.
+- **Photos removed on purpose stay out** (v2.6.0+) — `--removed-list` refuses them when a phone sends them again; `--accept-removed` overrides it.
+- **Check before you delete** (v2.6.0+) — `--audit-redirect` shows which files in a duplicates folder the collection really holds.
+- **Verified copies** (v2.6.0+) — a copy is compared with its source before the source is deleted.
 - **🗓️ Scheduled cache refresh** (v2.2.0+) — `-O / --cache-only` builds the SHA-256 hash cache without copying, so cron / Task Scheduler can keep huge backup trees pre-warmed.
 - **🛡️ Crash-safe builds** (v2.2.1+) — cache commits incrementally to SQLite; an interrupted multi-hour build loses at most one batch (~1000 files) instead of starting over.
 - **⚡ Persistent hash cache** (v2.1.0+) — `.orgphoto_cache.db` validated by mtime+size; subsequent runs only rehash new or modified files.
@@ -52,7 +56,7 @@ Full changelog: [CHANGELOG.md](CHANGELOG.md).
 | Topic | What it covers |
 |-------|----------------|
 | [docs/usage.md](docs/usage.md) | Full CLI synopsis and every option |
-| [docs/usage-examples.md](docs/usage-examples.md) | 30+ worked command-line examples |
+| [docs/usage-examples.md](docs/usage-examples.md) | 40+ worked command-line examples |
 | [docs/image-matching.md](docs/image-matching.md) | `--image-match`: same picture with different bytes, look-alike groups, report |
 | [docs/removed-photos.md](docs/removed-photos.md) | `--removed-list`: keep removed photos from coming back; `--audit-redirect` |
 | [docs/duplicate-handling.md](docs/duplicate-handling.md) | All six `-D` modes, comprehensive checking, redirect layout |

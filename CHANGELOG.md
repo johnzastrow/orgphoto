@@ -37,6 +37,11 @@ Open issues and PRs:
   moved between drives, are read back and compared by SHA-256 first. This adds
   one read of each new file.
 - An interrupted copy no longer leaves a partial file under the photo's name.
+- `--help` is grouped by topic and covers every option, the ways to run the
+  program, the notes in the log and the exit codes. `--examples` has examples
+  for every feature, including image matching, removed photos and the audit.
+- Corrected help and docs: the redirect directory has no date folders,
+  `overwrite` overwrites nothing, and a dry run still writes the cache and log.
 - If the source cannot be deleted after a verified copy, the file counts as
   filed and a warning is logged.
 

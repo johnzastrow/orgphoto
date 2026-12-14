@@ -145,7 +145,7 @@ uv run op.py -m -D interactive -j jpg source/ target/  # User can choose redirec
 - `op.spec` - PyInstaller specification file for the Windows build
 - `image_match.py` - Image fingerprints, index, pairs, groups and report
 - `removed_list.py` - List of photos removed on purpose
-- `test_op.py`, `test_v210.py`, `test_conflicts.py`, `test_image_match.py`, `test_v260.py` - pytest test suites
+- `test_op.py`, `test_v210.py`, `test_conflicts.py`, `test_image_match.py`, `test_v260.py`, `test_help.py` - pytest test suites
 - `.github/workflows/build.yml` - CI: tests on Linux + Windows, builds .exe, attaches to GitHub Release on tag push
 - `docs/` - Topic deep-dives (usage, performance, duplicate handling, etc.)
 - `testing/` - Sample photo fixtures for manual / exploratory testing; `testing/image_match/` holds generated reference images with fixed expected fingerprints
@@ -162,6 +162,11 @@ uv run op.py -m -D interactive -j jpg source/ target/  # User can choose redirec
    - MAJOR: Breaking changes or major architecture changes
    - MINOR: New features, significant enhancements (like new default behavior)
    - PATCH: Bug fixes, minor improvements, documentation updates
+
+5. **Update the built-in help** for every new or changed option: the option's
+   `help=`, the epilog, the examples in the module docstring (`--examples`),
+   `docs/usage.md` and `docs/usage-examples.md`. `test_help.py` fails if an
+   option has no example or is missing from `docs/usage.md`
 
 **Current version: 2.6.0** (as of 2026-12-14)
 
