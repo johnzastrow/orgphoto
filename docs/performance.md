@@ -104,6 +104,44 @@ Takeaways:
 
 ---
 
+## Image decoding benchmarks (design notes)
+
+**orgphoto does not decode images today.** Duplicate detection compares file bytes. These are measurements made while evaluating a possible image-content check (matching the same picture when its bytes differ, for example after a metadata edit). They are recorded here for anyone planning similar work on a large library.
+
+The work per image: read the file, decode it to full-size RGB, hash the pixels with SHA-256, and compute two 64-bit perceptual hashes.
+
+### Hard disk library, 5 worker processes
+
+122,000 images on a 4 TB hard drive, 6-core desktop CPU (i5-8600K), Python 3.13, low priority. Measured over 30 seconds in the middle of the run:
+
+| Measure | Value |
+|---------|-------|
+| Throughput | ~20 images/sec |
+| CPU | ~66% busy, 26% waiting on disk, 8% idle |
+| Hard drive | 76% busy, 60 MB/s |
+
+Both CPU and disk were close to their limits. As with hashing, early throughput (~50 images/sec, on older and smaller photos) was well above the later rate.
+
+### Threads, processes and free-threaded Python
+
+Images per second on a 12-thread laptop, decoding one synthetic 12-megapixel JPEG repeatedly, so disk speed plays no part. One run each; treat small differences as noise.
+
+| Workers | Python 3.13 | Python 3.14 free-threaded (no GIL) |
+|---------|-------------|-------------------------------------|
+| 1 | 5.0 | 5.4 |
+| 4 threads | 7.1 | 8.5 |
+| 4 processes | 8.5 | 9.3 |
+| 8 threads | 8.5 | 9.4 |
+| 8 processes | 10.0 | 10.2 |
+
+Takeaways:
+- **The GIL is not the main limit.** Threads on standard Python reach about 85% of the speed of separate processes.
+- **Free-threaded Python adds little here**, and part of the gain may come from the newer Python version.
+- **More workers scale poorly**: 8 processes were only twice as fast as one worker. The cause was not investigated; memory bandwidth and laptop power limits are likely.
+- **Not repeating work matters far more than any of this.** Storing results per file and redoing only changed files, as the hash cache does, turns a run of hours into seconds.
+
+---
+
 ## Crash safety (v2.2.1+)
 
 The cache build commits to SQLite every 1000 freshly-hashed files (`TargetHashCache._COMMIT_BATCH_SIZE`). If a multi-hour build is interrupted — Ctrl-C, power loss, OOM kill — only the last partial batch is lost. The next run picks up exactly where the previous one died via the existing mtime+size cache-hit logic.
@@ -130,14 +168,14 @@ Caveat: the cache is keyed by relative POSIX path under the target, so moving th
 
 ## When to use `-N` (disable comprehensive checking)
 
-`-N` / `--no-comprehensive-check` skips the entire hash-cache build. orgphoto then only detects duplicates by filename. Use when:
+`-N` / `--no-comprehensive-check` skips the entire hash-cache build. orgphoto then compares an incoming file only with a file that already has its destination name (by content, since v2.4.0), and misses identical content stored under another name or date. Use when:
 
 - Target has > 50,000 files **and** you don't need content-based dedup (e.g., importing into an already-deduplicated archive).
 - Target is on a network share where reading every file is impractical and no local cache is feasible.
 - You're optimizing for a one-shot batch with `-D rename` or `-D redirect`, where content equality doesn't matter.
 
 ```bash
-# Maximum-speed bulk import; only filename conflicts caught
+# Maximum-speed bulk import; identical files under other names are not caught
 uv run op.py -c -N -D rename -j jpg source/ target/
 ```
 
@@ -197,7 +235,7 @@ If you pass both `SOURCE_DIR` and `DEST_DIR` to `-O`, `DEST_DIR` wins as the tar
 | `interactive` | Yes (optional) | Slow* | High | Maximum |
 | `rename` | No (optional) | Fast | Low | High |
 | `redirect` | No (optional) | Fast | Low | High |
-| `overwrite` | No (optional) | Fastest | Low | Minimal |
+| `overwrite` | No (optional) | Fast | Low | High (nothing is overwritten since v2.4.0) |
 
 *interactive speed depends on user response time
 
