@@ -30,6 +30,10 @@ usage: op.py [-h] [-m | -c] [-j EXT] [-v] [-x {yes,no,fs}] [-d]
 | `-N` | `--no-comprehensive-check` | Skip the target-wide SHA-256 check. Only a file occupying the destination name is compared (by content). Faster on huge target trees. |
 | `-R DIR` | `--redirect-dir`       | Directory for redirected duplicates [default: `Duplicates`]. |
 | | `--conflict-dir DIR` | Directory for name conflicts in `-D redirect` mode: incoming files whose name is taken by a *different* file [default: `NameConflicts`]. |
+| | `--image-match MODE` | `off` (default) / `pixels` / `similar`: also compare the decoded picture. See [image-matching.md](image-matching.md). |
+| | `--similar-report FILE.csv` | List groups of same and similar photos and exit. |
+| | `--import-fingerprints FILE` | With `-O`: load fingerprints computed elsewhere. |
+| | `--workers N` | Decoding threads for `--image-match` [default: 4]. |
 | `-K WORD` | `--duplicate-keyword` | Keyword inserted into duplicate filenames [default: `duplicate`]. |
 | `-C DIR` | `--cache-dir`          | Where to put `.orgphoto_cache.db`. Default: target dir. Useful when target is on slow storage. |
 | `-B` | `--benchmark`          | Print hash cache build timing and hit rate to stdout. |

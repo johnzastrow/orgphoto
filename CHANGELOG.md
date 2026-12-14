@@ -11,15 +11,45 @@ matching GitHub Releases with the prebuilt Windows `op.exe` attached as of v2.2.
 
 ## [Unreleased]
 
+Open issues and PRs:
+- https://github.com/johnzastrow/orgphoto/issues
+- https://github.com/johnzastrow/orgphoto/pulls
+
+---
+
+## [2.5.0] — 2026-12-13
+
+### Added
+- **`--image-match pixels|similar`** (default `off`): compare what is in the
+  image, not only the file bytes.
+  - `pixels`: an incoming image whose decoded picture equals one in the target
+    is handled as a duplicate by the `-D` mode, whatever its name, date or
+    metadata. The usual cause is a photo tagged after it was filed: tagging
+    changes the bytes, so the returning original no longer matched. The copy in
+    the target always stays.
+  - `similar`: also finds look-alikes (resized, re-compressed, converted).
+    They are always filed normally; every pair is recorded in the cache
+    database, and the pairs are combined into groups of any size.
+- **`--similar-report FILE.csv`**: list all groups of same and similar photos,
+  largest first. Reads the cache database only.
+- **`--import-fingerprints FILE`** (with `-O`): load fingerprints computed on
+  another machine from a copy of the same files.
+- **`--workers N`**: decoding threads (default 4).
+- New module `image_match.py`; new dependencies `pillow` and `pi-heif`.
+- See `docs/image-matching.md`.
+
+### Changed
+- **digiKam's trash folder (`.dtrash`) is no longer part of the collection**,
+  in every mode. A photo whose only match was a trashed copy used to be called
+  a duplicate. A photo you deleted on purpose is now filed again if it arrives
+  again.
+- `op.exe` is larger because it contains image decoders.
+
 ### Documentation
 - `docs/performance.md`: added image decoding benchmarks (hard disk library,
   threads versus processes, free-threaded Python) as design notes.
 - `docs/performance.md`: corrected the `-N` and `overwrite` descriptions,
   which still described behaviour from before v2.4.0.
-
-Open issues and PRs:
-- https://github.com/johnzastrow/orgphoto/issues
-- https://github.com/johnzastrow/orgphoto/pulls
 
 ---
 

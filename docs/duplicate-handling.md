@@ -7,7 +7,9 @@ orgphoto distinguishes two situations that older versions lumped together:
 | **Content duplicate** | Same SHA-256 hash as a file anywhere in the target tree | The same file is already in the collection. |
 | **Name conflict** | The destination `YYYY_MM_DD/<name>` is taken by a file with a **different** hash | Two different files happen to share a name and date. **Not a duplicate.** |
 
-Since v2.4.0, content identity is decided **only** by SHA-256. A name match on
+Content identity is decided by SHA-256 and never by name. (With
+[`--image-match`](image-matching.md), files showing exactly the same picture
+also count as duplicates.) Since v2.4.0 a name match on
 its own never causes a file to be moved, renamed, replaced, or sent to the
 duplicates folder. In a name conflict the file already in the target is left
 exactly as it is, in every mode.
