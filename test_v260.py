@@ -237,7 +237,7 @@ class TestVerifiedTransfer(_ImageCase):
         real = op.os.unlink
 
         def locked(path, *a, **k):
-            if op.Path(path) == self.file:
+            if op.Path(path).name == self.file.name:  # paths may be short names
                 raise PermissionError("in use")
             real(path, *a, **k)
 
