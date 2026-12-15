@@ -79,7 +79,7 @@ All examples assume you've cloned the repo and have `uv` installed. Substitute `
     ```bash
     uv run op.py -c -D redirect -j jpg Z:\photosync target/
     ```
-    *Creates `target/Duplicates/YYYY_MM_DD/filename_duplicate.jpg`.*
+    *Creates `target/Duplicates/filename.jpg`, then `filename_duplicate.jpg` if that name is taken. Name conflicts go to `target/NameConflicts/YYYY_MM_DD/`.*
 
 14. Custom directory and keyword:
     ```bash
@@ -98,12 +98,14 @@ All examples assume you've cloned the repo and have `uv` installed. Substitute `
 
 ## Overwrite Mode
 
-17. Overwrite all duplicates (data-loss warning):
+Kept for old scripts. Since v2.4.0 it behaves like `rename`: nothing is overwritten.
+
+17. Legacy mode:
     ```bash
     uv run op.py -m -D overwrite -j jpg Z:\photosync target/
     ```
 
-18. Overwrite with verbose logging for an audit trail:
+18. Legacy mode with verbose logging:
     ```bash
     uv run op.py -c -v -D overwrite -j jpg,png Z:\photosync target/
     ```
@@ -183,6 +185,71 @@ Use `-O` to refresh the hash cache without copying. The next real copy job start
     uv run op.py -d -D interactive -v -j jpg,png,heic,mov source/ target/
     ```
 
+## Same Picture, Different File (v2.5.0+)
+
+See [image-matching.md](image-matching.md).
+
+32. Recognise a photo whose tags were changed after it was filed:
+    ```bash
+    uv run op.py -m -D redirect -R /backup/duplicates --image-match pixels source/ target/
+    ```
+
+33. Also record look-alikes. They are still filed normally:
+    ```bash
+    uv run op.py -m -D redirect -R /backup/duplicates --image-match similar source/ target/
+    ```
+
+34. Build the image index ahead of time, with 8 threads:
+    ```bash
+    uv run op.py -O --image-match similar --workers 8 target/
+    ```
+
+35. Load fingerprints computed on another machine:
+    ```bash
+    uv run op.py -O --import-fingerprints seed.db target/
+    ```
+
+36. List the groups of same and similar photos:
+    ```bash
+    uv run op.py --similar-report groups.csv target/
+    ```
+
+## Removed Photos and the Audit (v2.6.0+)
+
+See [removed-photos.md](removed-photos.md).
+
+37. Refuse photos that were removed on purpose:
+    ```bash
+    uv run op.py -m -D redirect -R /backup/duplicates --image-match similar --removed-list removed.db source/ target/
+    ```
+
+38. File them anyway, this time:
+    ```bash
+    uv run op.py -m -D redirect -R /backup/duplicates --image-match similar --removed-list removed.db --accept-removed source/ target/
+    ```
+
+39. Check a duplicates folder before deleting anything from it:
+    ```bash
+    uv run op.py --audit-redirect /backup/duplicates --image-match similar --audit-report audit.csv target/
+    ```
+
+40. Quick check, identical files only:
+    ```bash
+    uv run op.py --audit-redirect /backup/duplicates target/
+    ```
+
+## Other Options
+
+41. Keep name conflicts outside the collection too:
+    ```bash
+    uv run op.py -m -D redirect -R /backup/duplicates --conflict-dir /backup/conflicts source/ target/
+    ```
+
+42. Read all dates with hachoir, if a date looks wrong:
+    ```bash
+    uv run op.py -c --no-fast-exif source/ target/
+    ```
+
 ## Short flag reference
 
 - `-m` move • `-c` copy • `-d` dry run • `-v` verbose
@@ -191,5 +258,7 @@ Use `-O` to refresh the hash cache without copying. The next real copy job start
 - `-R` redirect directory • `-K` duplicate keyword
 - `-C` cache directory • `-B` benchmark timing
 - `-O` cache-only mode (v2.2.0+)
+
+The options for image matching, removed photos and the audit have long names only.
 
 See [usage.md](usage.md) for the full flag table.

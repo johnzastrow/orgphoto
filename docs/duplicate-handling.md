@@ -9,7 +9,8 @@ orgphoto distinguishes two situations that older versions lumped together:
 
 Content identity is decided by SHA-256 and never by name. (With
 [`--image-match`](image-matching.md), files showing exactly the same picture
-also count as duplicates.) Since v2.4.0 a name match on
+also count as duplicates. With [`--removed-list`](removed-photos.md), photos
+removed on purpose are refused.) Since v2.4.0 a name match on
 its own never causes a file to be moved, renamed, replaced, or sent to the
 duplicates folder. In a name conflict the file already in the target is left
 exactly as it is, in every mode.
@@ -194,6 +195,9 @@ name conflict exactly as described above.
   <source>  <date> moved <dir> [REDIRECTED - not master -> <path>]
   <source>  <date> moved <dir> [NAME CONFLICT -> <path>]
   <source>  skipped - name conflict, different content
+  <source>  <date> moved <dir> [SIMILAR to <name>]                  (--image-match similar)
+  <source>  <date> moved <dir> [REFUSED - removed on purpose, kept copy is <path>]
+  <source>  <date> moved <dir> [ACCEPTED - was removed on purpose]  (--accept-removed)
 ```
 
 ---
@@ -204,5 +208,5 @@ Before v2.4.0 a name conflict was run through master selection as if it were a
 duplicate. Depending on names and dates, the incoming file or the file already
 in the target was renamed `_duplicate` or moved to the redirect directory even
 though its content was unique. If you ran `-D redirect` with an earlier
-version, the redirect directory may hold unique photos; compare them with the
-target before deleting anything from it.
+version, the redirect directory may hold unique photos; check it with
+[`--audit-redirect`](removed-photos.md) before deleting anything from it.

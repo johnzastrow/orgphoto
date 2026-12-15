@@ -17,6 +17,36 @@ Open issues and PRs:
 
 ---
 
+## [2.6.0] — 2026-12-14
+
+### Added
+- **`--removed-list FILE`**: refuse photos that were removed from the collection
+  on purpose, for example by a clean-up tool, when a phone or inbox sends them
+  again. A listed photo goes to the redirect directory with `-D redirect` and
+  stays in the source in every other mode. It is refused only while the photo
+  kept in its place is in the target; otherwise it is filed normally. If the
+  list cannot be read, the run stops before anything is filed.
+- **`--accept-removed`**: file listed photos anyway, for one run.
+- **`--audit-redirect DIR`**: read-only check of which files in a duplicates
+  folder the target really holds. Before v2.4.0 unique photos could be sent
+  there. `--audit-report FILE.csv` lists the result for every file.
+- New module `removed_list.py`. See `docs/removed-photos.md`.
+
+### Changed
+- **The source is deleted only after its copy was verified.** Files copied, or
+  moved between drives, are read back and compared by SHA-256 first. This adds
+  one read of each new file.
+- An interrupted copy no longer leaves a partial file under the photo's name.
+- `--help` is grouped by topic and covers every option, the ways to run the
+  program, the notes in the log and the exit codes. `--examples` has examples
+  for every feature, including image matching, removed photos and the audit.
+- Corrected help and docs: the redirect directory has no date folders,
+  `overwrite` overwrites nothing, and a dry run still writes the cache and log.
+- If the source cannot be deleted after a verified copy, the file counts as
+  filed and a warning is logged.
+
+---
+
 ## [2.5.0] — 2026-12-13
 
 ### Added

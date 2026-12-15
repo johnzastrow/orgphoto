@@ -76,6 +76,15 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $names = (Get-ChildItem "$t/dupes" -File | Sort-Object Name).Name -join ','
           if ($names -ne 'original.heic,original.jpg') { throw "expected both originals in dupes, got '$names'" }
+          dist\op.exe --audit-redirect "$t/dupes" --image-match pixels --audit-report "$t/audit.csv" "$t/out"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $bad = Import-Csv "$t/audit.csv" | Where-Object result -ne 'same picture'
+          if ($bad) { throw "audit did not find the pictures in the target" }
+          # A missing list must stop the run with its own message, which also
+          # proves that removed_list.py was bundled
+          $msg = dist\op.exe -m -x no --removed-list "$t/none.db" "$t/in" "$t/out" 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 1 -or $msg -notmatch 'file not found') { throw "unexpected: $msg" }
+          $global:LASTEXITCODE = 0
           "op.exe size: {0:N1} MB" -f ((Get-Item dist\op.exe).Length / 1MB)
 
       - name: Upload artifact

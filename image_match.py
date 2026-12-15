@@ -536,12 +536,14 @@ class ImageIndex:
         photo edited since the index was built) or imported, and the caller
         acts on the answer.
         """
-        if fp.status != "ok":
-            return []
+        return self.confirmed(fp.pixel_sha) if fp.status == "ok" else []
+
+    def confirmed(self, pixel_sha: str) -> list:
+        """Files in the target proven, by decoding them now, to show this picture."""
         confirmed = []
-        for path in self.paths(fp.pixel_sha):
+        for path in self.paths(pixel_sha):
             now = _fingerprint_or_none(path)
-            if now is not None and now.pixel_sha == fp.pixel_sha:
+            if now is not None and now.pixel_sha == pixel_sha:
                 confirmed.append(path)
             else:
                 self.logger.warning(
